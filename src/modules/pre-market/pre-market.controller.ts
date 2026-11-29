@@ -536,6 +536,7 @@ export class PreMarketController {
         return withOwnerRepresentationDetails({
           ...enriched,
           scope: visibleScope,
+          persistedScope: request.scope,
           matchScope: scopePresentation.scope,
           matchedByAgent: scopePresentation.matchedByAgent,
           registeredAgentForView: scopePresentation.registeredAgentForView,
@@ -558,6 +559,7 @@ export class PreMarketController {
       return withOwnerRepresentationDetails({
         ...request,
         scope: visibleScope,
+        persistedScope: request.scope,
         matchScope: scopePresentation.scope,
         matchedByAgent: scopePresentation.matchedByAgent,
         registeredAgentForView: scopePresentation.registeredAgentForView,
@@ -619,6 +621,7 @@ export class PreMarketController {
     let response: any = {
       ...request,
       scope: visibleScope,
+      persistedScope: request.scope,
       matchScope: scopePresentation.scope,
       matchedByAgent: scopePresentation.matchedByAgent,
       registeredAgentForView: scopePresentation.registeredAgentForView,
@@ -853,11 +856,17 @@ export class PreMarketController {
         agentId,
         validated.params.requestId,
         validated.body.visibility,
+        { eventId: validated.body.shareEventId, notes: validated.body.notes },
       );
 
       ApiResponse.success(res, updated, "Request visibility updated");
     },
   );
+
+  getAllMarketShareHistory = asyncHandler(async (req: Request, res: Response) => {
+    const history = await this.preMarketService.getAllMarketShareHistory(String(req.params.requestId));
+    ApiResponse.success(res, { history }, "All Market share history retrieved");
+  });
 
   toggleShareVisibility = asyncHandler(async (req: Request, res: Response) => {
     const validated = await zParse(toggleShareVisibilitySchema, req);
@@ -1160,6 +1169,7 @@ export class PreMarketController {
             {
               ...enriched,
               scope: visibleScope,
+              persistedScope: request.scope,
               matchScope: scopePresentation.scope,
               matchedByAgent: scopePresentation.matchedByAgent,
               registeredAgentForView: scopePresentation.registeredAgentForView,
@@ -1266,6 +1276,7 @@ export class PreMarketController {
           {
             ...enriched,
             scope: visibleScope,
+            persistedScope: request.scope,
             matchScope: scopePresentation.scope,
             matchedByAgent: scopePresentation.matchedByAgent,
             registeredAgentForView: scopePresentation.registeredAgentForView,
@@ -1294,14 +1305,14 @@ export class PreMarketController {
         );
         const agentId = req.user!.userId;
 
-        const { page, limit, ...apartment } = validated.body;
+        const { page, limit, directRenters, ...apartment } = validated.body;
         const results = await observePerformanceAsync(
           "serviceExecutionTimeMs",
           () =>
             this.preMarketService.searchApartmentMatchesForAgent(
               agentId,
               apartment,
-              { page, limit },
+              { page, limit, directRenters },
             ),
         );
 

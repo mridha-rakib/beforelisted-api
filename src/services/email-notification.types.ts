@@ -66,6 +66,7 @@ export type IRenterRequestUpdatedByAdminNotificationPayload = {
 };
 
 export type INonRegisteredAgentSharedRequestNotificationPayload = {
+  agentNotes?: string;
   to: string;
   agentName: string;
   renterFirstName: string;
@@ -159,6 +160,11 @@ export type IMatchReferralAcknowledgmentToMatchingAgentPayload = {
   registeredAgentBrokerage: string;
   requestRepresentedByTuvalMor?: boolean;
   matchedAgentIsTuvalMor?: boolean;
+  referralScope?: string;
+  referralRegisteredAgentName?: string;
+  referralMatchedAgentName?: string;
+  referralRegisteredAgentIsTuval?: boolean;
+  referralIsOwnRenter?: boolean;
   cc?: string[];
 };
 
@@ -178,6 +184,10 @@ export type IOwnerRepresentationMatchReferralAcknowledgmentPayload = {
   opportunityDetails?: string;
   additionalOpportunity?: boolean;
   requestRepresentedByTuvalMor?: boolean;
+  referralScope?: string;
+  referralRegisteredAgentName?: string;
+  referralRegisteredAgentIsTuval?: boolean;
+  referralIsOwnRenter?: boolean;
   matchSummary?: IMatchCompatibilitySummary;
   cc?: string[];
 };
@@ -294,6 +304,7 @@ export type IAgentRegistrationVerifiedAdminPayload = {
 };
 
 export type IRenterRegistrationVerifiedAdminPayload = {
+  secondaryEventId?: string;
   to: string;
   renterName: string;
   renterPhone: string;

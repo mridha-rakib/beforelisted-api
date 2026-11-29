@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 
+import type { IMatchCompatibilitySummary } from "../src/services/email-notification.types.js";
+
+import { resolveRenterOpportunityEmailScope } from "../src/modules/pre-market/pre-market-email-scope.utils.js";
 import {
   ownerRepresentationMatchReferralAcknowledgmentTemplate,
   renterOpportunityFoundOtherAgentTemplate,
   renterOpportunityFoundRegisteredAgentTemplate,
-} from "../src/services/email-notification.templates";
-import { resolveRenterOpportunityEmailScope } from "../src/modules/pre-market/pre-market-email-scope.utils";
-import type { IMatchCompatibilitySummary } from "../src/services/email-notification.types";
+} from "../src/services/email-notification.templates.js";
 
 const matchSummary: IMatchCompatibilitySummary = {
   compatibilityMisses: ["Rent over budget", "Dishwasher"],
@@ -81,8 +82,8 @@ describe("resolveRenterOpportunityEmailScope", () => {
     );
 
     expect(html).toContain("Message from the agent Matched Agent:");
-    expect(html).toContain('class="agent-message-label"');
-    expect(html).toContain('class="agent-message-box"');
+    expect(html).toContain("class=\"agent-message-label\"");
+    expect(html).toContain("class=\"agent-message-box\"");
     expect(html).toContain("123 W 85th St - Available Thursday at 3pm.");
     expect(html).not.toContain("Opportunity Details");
     expect(html.indexOf("Message from the agent Matched Agent:")).toBeLessThan(
@@ -94,7 +95,7 @@ describe("resolveRenterOpportunityEmailScope", () => {
     const html = renderTemplate("Upcoming");
 
     expect(html).not.toContain("Message from the agent Matched Agent:");
-    expect(html).not.toContain('class="agent-message-box"');
+    expect(html).not.toContain("class=\"agent-message-box\"");
     expect(html).not.toContain("Opportunity Details");
   });
 
@@ -109,7 +110,7 @@ describe("resolveRenterOpportunityEmailScope", () => {
       "the additional agent may be able to assist with your request for another rental opportunities that may not yet be publicly advertised",
     );
     expect(html).toContain("Message from the agent Matched Agent:");
-    expect(html).toContain('class="agent-message-box"');
+    expect(html).toContain("class=\"agent-message-box\"");
     expect(html).toContain("123 W 85th St - Available Thursday at 3pm.");
     expect(html).toContain("For your reference, the additional agent");
     expect(html).not.toContain("Please sign the document using the link below");
@@ -142,7 +143,7 @@ describe("resolveRenterOpportunityEmailScope", () => {
       "the additional agent may be able to assist with your request for another rental opportunities that may not yet be publicly advertised",
     );
     expect(html).not.toContain("Message from the agent Matched Agent:");
-    expect(html).not.toContain('class="agent-message-box"');
+    expect(html).not.toContain("class=\"agent-message-box\"");
     expect(html).not.toContain("Agent Disclosure");
   });
 });
@@ -260,21 +261,21 @@ describe("ownerRepresentationMatchReferralAcknowledgmentTemplate", () => {
     );
 
     expect(html).toContain("Message from the agent Matched Agent:");
-    expect(html).toContain('class="agent-message-label"');
-    expect(html).toContain('class="agent-message-box"');
+    expect(html).toContain("class=\"agent-message-label\"");
+    expect(html).toContain("class=\"agent-message-box\"");
     expect(html).toContain("123 W 85th St - Available Thursday at 3pm.");
     expect(html).not.toContain("Opportunity Details");
     expect(html.indexOf("Message from the agent Matched Agent:")).toBeLessThan(
       html.indexOf("This email confirms that a renter request"),
     );
-    expect(html).toContain("Submit Facilitator Referral Agreement");
+    expect(html).toContain("Referral agreement (Facilitator).");
   });
 
   it("omits Template 29 agent message when no message was submitted", () => {
     const html = renderOwnerRepresentationTemplate();
 
     expect(html).not.toContain("Message from the agent Matched Agent:");
-    expect(html).not.toContain('class="agent-message-box"');
+    expect(html).not.toContain("class=\"agent-message-box\"");
     expect(html).not.toContain("Opportunity Details");
   });
 

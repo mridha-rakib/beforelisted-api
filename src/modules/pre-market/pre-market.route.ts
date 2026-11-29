@@ -222,6 +222,13 @@ router.post(
 // ADMIN ROUTES
 // ============================================
 
+router.get(
+  "/admin/requests/:requestId/all-market-shares",
+  authMiddleware.verifyToken,
+  authMiddleware.authorize("Admin"),
+  controller.getAllMarketShareHistory,
+);
+
 /**
  * GET /pre-market/admin/requests
  * Admin views all pre-market requests with full details.

@@ -1,0 +1,17 @@
+# Executed local validation supersedes historical source-only status — 2026-11-28
+
+See acceptance-matrix.md and validation-sequence.md for actual executed results (96 files, 721 passing leaf cases), exact separate validation copies, dependency changes and limitations. Operational procedures are in operational-readiness.md. Old NOT EXECUTED statements below describe earlier tasks only. Broadcast remains disabled and renewal registration absent. Provider MessageID capture is implemented and regression-tested; earlier notes calling it absent are superseded. No live provider, production or deployment acceptance is claimed. The authoritative deferred API checklist remains unavailable.
+
+## Historical notes
+
+# Test configuration and honest coverage status
+
+All integrated tests are **NOT EXECUTED**. No dependency installation, build, TypeScript, lint, test, browser automation or provider calls occurred. Complete checkpoint: a local checkpoint (path withheld) Earlier checkpoints remain intact.
+
+Prepared dependencies in both frontend package manifests: Vitest 3.2.6, jsdom 26.1.0, @testing-library/react 16.3.0, @testing-library/dom 10.4.1. Earlier registry inspection established React19 and Node20/@types/node20 compatibility; this is not a security clearance or proof of resolved dependency compatibility. Lockfiles require regeneration and review in a trusted environment; no lockfile entries were fabricated. Run future component tests with the separate vitest.components.config.ts; existing node:test suites retain their current runner. The setup cleans rendered DOM after each test. API Vitest5's newer Node engine range must be reviewed separately.
+
+New Client suites: request-submission (required fields, intent/timeline payload, rejection, pending button and CTA); matching (Direct Renters server flag, single/bulk stored-scope controls, message/fee entry and page-load rejection); secondary-profile (read-only display and missing value). New Admin suites: secondary-settings (optional address, CRM reset, update payload, API failure); category-icons (existing category upload, replacement/refresh, invalid SVG and upload failure). Existing modal/OTP/signup/unsubscribe/history/renter-management and pure helper tests preserved.
+
+Coverage qualifications: full single/bulk POST matching success/rejection and server ownership results still require further assertions and runtime validation. Default icon fallbacks have existing pure-helper tests rather than complete renter-page image-failure interaction coverage. Native email input validity, oversized uploads, API auth and Redux/network wiring need executable checks. DOM maxLength assertions do not prove backend limits. The new tests may need fixture/selector changes after first execution; no passing result is claimed.
+
+Operational blockers retained: Postmark Custom approval and one-click implementation absent; marketing sender guarded, renewal job unregistered; deferred API checklist unavailable; R223908 unexecuted and unresolved; JWT rollout not performed; large transactional service decomposition deferred; candidate/GitHub/endpoint integrity verification pending. Real MongoDB indexes/concurrency, encryption/key version and retention, worker/operator reconciliation, scope-transition semantics, CORS configuration and all integrated runtime behavior remain acceptance prerequisites. No false production-readiness claim.

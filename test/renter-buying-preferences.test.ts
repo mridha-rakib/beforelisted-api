@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { BaseRepository } from "../src/modules/base/base.repository";
-import { PreMarketService } from "../src/modules/pre-market/pre-market.service";
-import { RenterRepository } from "../src/modules/renter/renter.repository";
-import { TransactionHelper } from "../src/utils/transaction.utils";
+import { BaseRepository } from "../src/modules/base/base.repository.js";
+import { PreMarketService } from "../src/modules/pre-market/pre-market.service.js";
+import { RenterRepository } from "../src/modules/renter/renter.repository.js";
+import { TransactionHelper } from "../src/utils/transaction.utils.js";
 
 const renterId = "665f1f77bcf86cd799439055";
 const requestId = "665f1f77bcf86cd799439011";
@@ -60,12 +60,14 @@ function fixture() {
     preMarketRepository: {
       countActiveByRenterId: vi.fn(async () => request && !request.isDeleted ? 1 : 0),
       create: vi.fn(async (data, suppliedSession) => {
-        if (data.buyerInterest) expect(suppliedSession).toBe(session);
+        if (data.buyerInterest) 
+          expect(suppliedSession).toBe(session);
         request = clone({ ...data, _id: requestId });
         return clone(request);
       }),
       updateById: vi.fn(async (_id, data, suppliedSession) => {
-        if (data.buyerInterest) expect(suppliedSession).toBe(session);
+        if (data.buyerInterest) 
+          expect(suppliedSession).toBe(session);
         request = { ...request, ...clone(data) };
         return clone(request);
       }),
@@ -109,7 +111,9 @@ describe("latest buying preferences survive request deletion", () => {
     await f.service.createRequest(renterId, payload(interest(" 12+ months ")));
     await f.service.deleteRequest(renterId, requestId);
     expect(f.profile().questionnaire).toEqual({
-      ...interest("12+ months"), lookingToPurchase: true, renterSpecialistNeeded: true,
+      ...interest("12+ months"), 
+      lookingToPurchase: true, 
+      renterSpecialistNeeded: true,
     });
     const next = await f.service.createRequest(renterId, payload(f.profile().questionnaire));
     expect(next.buyerInterest).toEqual(interest("12+ months"));

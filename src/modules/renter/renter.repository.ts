@@ -31,9 +31,9 @@ export class RenterRepository extends BaseRepository<IRenterModel> {
   /**
    * Create new renter profile
    */
-  async createRenter(data: Partial<IRenterModel>): Promise<IRenterModel> {
+  async createRenter(data: Partial<IRenterModel>, session?: ClientSession): Promise<IRenterModel> {
     const renter = new this.model(data);
-    return renter.save();
+    return renter.save(session ? { session } : undefined);
   }
 
   // ============================================
@@ -513,6 +513,9 @@ export class RenterRepository extends BaseRepository<IRenterModel> {
     try {
       const result = await this.model.aggregate([
         { $match: { isDeleted: false } },
+        { $lookup: { from: "users", localField: "userId", foreignField: "_id", as: "registrationUser" } },
+        { $addFields: { registrationDate: { $ifNull: [{ $arrayElemAt: ["$registrationUser.createdAt", 0] }, null] } } },
+        { $project: { registrationUser: 0 } },
         {
           $lookup: {
             from: "premarketrequests",
@@ -691,8 +694,15 @@ export class RenterRepository extends BaseRepository<IRenterModel> {
       matchFilter.accountStatus = accountStatus;
     }
 
+    const search = typeof query.search === "string" ? query.search.trim() : "";
+    if (search) {
+      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      matchFilter.$or = [{ fullName: { $regex: escaped, $options: "i" } }, { email: { $regex: escaped, $options: "i" } }];
+    }
     const pipeline = [
       { $match: matchFilter },
+      { $lookup: { from: "users", localField: "userId", foreignField: "_id", as: "registrationUser" } },
+      { $addFields: { registrationDate: { $ifNull: [{ $arrayElemAt: ["$registrationUser.createdAt", 0] }, null] } } },
       // Lookup pre-market listings count
       {
         $lookup: {
@@ -776,6 +786,10 @@ export class RenterRepository extends BaseRepository<IRenterModel> {
           phoneNumber: 1,
           accountStatus: 1,
           registrationType: 1,
+          registrationDate: 1,
+          marketing_emails: 1,
+          marketing_unsubscribed_date: 1,
+          marketing_unsubscribed_source: 1,
           referredByAgentId: 1,
           referredByAdminId: 1,
           referredByAgent: 1,

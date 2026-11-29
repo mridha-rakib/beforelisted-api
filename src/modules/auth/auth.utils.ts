@@ -31,7 +31,7 @@ Verify Access Token
    */
   static verifyAccessToken(token: string): JWTPayload {
     try {
-      const decoded = jwt.verify(token, env.JWT_SECRET);
+      const decoded = jwt.verify(token, env.JWT_SECRET, { algorithms: ["HS256"] });
       return decoded as JWTPayload;
     }
     catch {
@@ -45,7 +45,7 @@ Verify Refresh Token
    */
   static verifyRefreshToken(token: string): JWTPayload {
     try {
-      const decoded = jwt.verify(token, env.JWT_REFRESH_SECRET);
+      const decoded = jwt.verify(token, env.JWT_REFRESH_SECRET, { algorithms: ["HS256"] });
       return decoded as JWTPayload;
     }
     catch {

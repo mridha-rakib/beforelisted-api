@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { PreMarketService } from "../src/modules/pre-market/pre-market.service";
-import { emailService } from "../src/services/email.service";
+import { PreMarketService } from "../src/modules/pre-market/pre-market.service.js";
+import { emailService } from "../src/services/email.service.js";
 
 vi.mock("../src/services/email.service", () => ({
   emailService: {

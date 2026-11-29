@@ -163,6 +163,10 @@ export class GrantAccessService {
       throw new NotFoundException("Pre-market request not found");
     }
 
+    if (listingActivationCheck.scope === "All Market" && representationType === "owner_representation") {
+      throw new BadRequestException("All Market requests only allow renter representation.");
+    }
+
     if (!listingActivationCheck.isActive) {
       throw new ForbiddenException(
         "This listing is no longer accepting requests",
@@ -174,10 +178,12 @@ export class GrantAccessService {
       listingActivationCheck,
     );
 
-    const existing = await this.grantAccessRepository.findByAgentAndRequest(
-      agentId,
-      preMarketRequestId,
-    );
+    const existing = representationType === "owner_representation"
+      ? null
+      : await this.grantAccessRepository.findByAgentAndRequest(
+          agentId,
+          preMarketRequestId,
+        );
 
     if (existing) {
       if (existing.status === "free" || existing.status === "paid") {
@@ -219,7 +225,7 @@ export class GrantAccessService {
       const matchedAgentProfile
         = await this.agentRepository.findByUserId(agentId);
 
-      await this.preMarketRepository.addOwnerRepresentationMatch(
+      const ownerMatch = await this.preMarketRepository.addOwnerRepresentationMatch(
         preMarketRequestId,
         agentId,
         {
@@ -233,6 +239,8 @@ export class GrantAccessService {
         listingActivationCheck.scope === "All Market" ? "All Market" : "Upcoming",
         brokerFee,
       );
+      if (!ownerMatch) 
+        throw new ConflictException("Request changed or is no longer Upcoming; refresh before matching");
 
       await this.preMarketService.notifyRegisteredAgentAboutOwnerRepresentationMatch(
         agentId,

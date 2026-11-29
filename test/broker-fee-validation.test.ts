@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { GrantAccessService } from "../src/modules/grant-access/grant-access.service";
+import { GrantAccessService } from "../src/modules/grant-access/grant-access.service.js";
 import {
   agentBulkMatchRequestSchema,
   agentMatchRequestSchema,
   requestAccessSchema,
-} from "../src/modules/pre-market/pre-market.schema";
-import { PreMarketService } from "../src/modules/pre-market/pre-market.service";
-import { BROKER_FEE_REQUIRED_MESSAGE } from "../src/utils/broker-fee.utils";
+} from "../src/modules/pre-market/pre-market.schema.js";
+import { PreMarketService } from "../src/modules/pre-market/pre-market.service.js";
+import { BROKER_FEE_REQUIRED_MESSAGE } from "../src/utils/broker-fee.utils.js";
 
 const requestId = "507f1f77bcf86cd799439011";
 const fees = ["One Month Rent", "9% Annual Rent", "10% Annual Rent", "11% Annual Rent", "12% Annual Rent", "13% Annual Rent", "14% Annual Rent", "15% Annual Rent", "Talk to Renter First"];

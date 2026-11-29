@@ -6,8 +6,8 @@
 //   - the day-7 sweep respects the opt-out
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { PreMarketService } from "../src/modules/pre-market/pre-market.service";
-import { emailService } from "../src/services/email.service";
+import { PreMarketService } from "../src/modules/pre-market/pre-market.service.js";
+import { emailService } from "../src/services/email.service.js";
 
 vi.mock("../src/services/email.service", () => ({
   emailService: {
@@ -60,8 +60,8 @@ function buildService(opts: { request?: any; registeredAgentId?: string | null }
   // Use a sentinel to distinguish "explicit null" (request not found) from
   // "use the default buildRequest fixture".
   const defaultRequest = buildRequest();
-  const requestForFindById =
-    opts.request === undefined ? defaultRequest : opts.request;
+  const requestForFindById
+    = opts.request === undefined ? defaultRequest : opts.request;
   service.preMarketRepository = {
     findById: vi.fn().mockResolvedValue(requestForFindById),
     findActiveUpcomingRequestsForSearchExpansionReminderSweep: vi.fn(),

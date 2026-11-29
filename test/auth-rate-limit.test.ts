@@ -1,6 +1,12 @@
-import express, { type Router } from "express";
+import type { Router } from "express";
+
+import express from "express";
 import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
+
+import { authLimiter } from "../src/middlewares/rate-limit.middleware.js";
+import authRouter from "../src/modules/auth/auth.route.js";
+import passwordResetRouter from "../src/modules/password/password.route.js";
 
 vi.mock("../src/modules/auth/auth.controller", () => ({
   AuthController: class {
@@ -22,10 +28,6 @@ vi.mock("../src/modules/password/password.controller", () => ({
     resendPasswordOTP = vi.fn();
   },
 }));
-
-import { authLimiter } from "../src/middlewares/rate-limit.middleware";
-import authRouter from "../src/modules/auth/auth.route";
-import passwordResetRouter from "../src/modules/password/password.route";
 
 function routeUsesAuthLimiter(router: Router, path: string) {
   const routeLayer = router.stack.find(layer => layer.route?.path === path);

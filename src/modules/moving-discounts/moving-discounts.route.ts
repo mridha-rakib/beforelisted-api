@@ -1,13 +1,16 @@
 // file: src/modules/moving-discounts/moving-discounts.route.ts
 
 import { Router } from "express";
+import multer from "multer";
 
 import { authMiddleware } from "@/middlewares/auth.middleware";
 
+import { CATEGORY_ICON_MAX_BYTES } from "./category-icon.js";
 import { MovingDiscountController } from "./moving-discounts.controller.js";
 
 const router = Router();
 const controller = new MovingDiscountController();
+const iconUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: CATEGORY_ICON_MAX_BYTES, files: 1 } });
 
 // ============================================
 // PUBLIC ROUTES
@@ -34,6 +37,14 @@ router.get("/items", controller.getPublicItemsPaginated.bind(controller));
 // ============================================
 // ADMIN — CATEGORIES
 // ============================================
+
+router.post(
+  "/admin/categories/:id/icon",
+  authMiddleware.verifyToken,
+  authMiddleware.authorize("Admin"),
+  iconUpload.single("icon"),
+  controller.uploadCategoryIcon,
+);
 
 /**
  * GET /moving-discounts/admin/categories

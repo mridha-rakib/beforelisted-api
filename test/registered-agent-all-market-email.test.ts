@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { registeredAgentAllMarketMatchTemplate } from "../src/services/email-notification.templates";
-import { EmailService } from "../src/services/email.service";
+import { registeredAgentAllMarketMatchTemplate } from "../src/services/email-notification.templates.js";
+import { EmailService } from "../src/services/email.service.js";
 
 vi.mock("../src/services/email.transporter", () => ({
   createEmailTransporter: () => ({ verify: vi.fn().mockResolvedValue(true) }),

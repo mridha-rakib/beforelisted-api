@@ -1,5 +1,5 @@
+import { randomUUID } from "node:crypto";
 // file: src/services/email.service.ts
-
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -15,16 +15,22 @@ import type {
   IPasswordResetPayload,
   IWelcomeEmailPayload,
 } from "@/services/email.types";
+import type { ReferralFailureReason } from "@/services/referral-powerform";
 
 import { emailConfig } from "@/config/email.config";
 import { logger } from "@/middlewares/pino-logger";
+import { User } from "@/modules/user/user.model";
+import { crmRegistrationOptions, eligibleDetachedSecondary, findSecondarySystemTargets, structuredCrmRegistration } from "@/services/agent-secondary-email.service";
+import { CrmRegistrationOutbox, CrmRegistrationOutboxRepository } from "@/services/crm-registration-outbox.service";
 import {
   EMAIL_LOGO_CONTENT_ID,
   emailSiteUrl,
   renderEmailLogo,
   replaceLegacyEmailSiteUrls,
 } from "@/services/email-branding";
-import { createEmailTransporter } from "@/services/email.transporter";
+import { createEmailTransporter, htmlToPlainText } from "@/services/email.transporter";
+import { resolveReferralDecision } from "@/services/referral-powerform";
+import { configuredSecondaryCopyOutbox } from "@/services/secondary-copy-outbox.service";
 
 import type {
   IActiveSearchConfirmationReminderPayload,
@@ -56,6 +62,7 @@ import type {
   IUpcomingRequestSearchExpansionReminderPayload,
 } from "./email-notification.types.js";
 
+import { deliveryOutcome } from "./delivery-outcome.js";
 import {
   adminContactRequestTemplate,
   agentRegistrationVerifiedAdminTemplate,
@@ -81,6 +88,15 @@ import { EmailTemplateFactory } from "./email-templates/email-template.factory.j
 import { EmailTemplates } from "./email.templates.beforelisted.js";
 
 const EMAIL_LOGO_ATTACHMENT_FILENAME = "beforelisted-email-logo.png";
+
+function buyerInterestPlainText(render: (timeline: string) => string, timeline: string | undefined): string | undefined {
+  if (!timeline)
+    return undefined;
+
+  // Insert the original value after conversion so entities are not discarded.
+  const marker = `BUYERINTEREST${randomUUID().replace(/-/g, "")}END`;
+  return htmlToPlainText(render(marker)).replace(marker, () => timeline);
+}
 
 function loadEmailLogoAttachment(): Buffer | null {
   const candidatePaths = [
@@ -115,6 +131,48 @@ export class EmailService {
   private config = emailConfig;
   private readonly emailLogoAttachment = loadEmailLogoAttachment();
 
+  async dispatchCrmOutbox(renterUserId: string): Promise<void> {
+    const repository = new CrmRegistrationOutboxRepository();
+    try {
+      const event = await repository.findReady(renterUserId);
+      if (!event)
+        return;
+      const user = await User.findById(event.renterUserId).lean();
+      const data = user && structuredCrmRegistration(user.fullName, user.email, user.phoneNumber);
+      if (!data || !event.recipient) {
+        if (await repository.markInvalidData(renterUserId))
+          logger.warn({ renterUserId }, "CRM registration data requires operator review");
+        return;
+      }
+      let options: IEmailOptions;
+      try {
+        options = crmRegistrationOptions(event.recipient, data);
+      }
+      catch {
+        if (await repository.markInvalidData(renterUserId))
+          logger.warn({ renterUserId }, "CRM registration data requires operator review");
+        return;
+      }
+      const claim = await repository.claim(renterUserId, event.recipient);
+      if (!claim)
+        return;
+      const result = await this.transporter.send(options);
+      const outcome = result.deliveryOutcome ?? "uncertain";
+      const updated = await repository.recordOutcome(renterUserId, outcome, result.messageId);
+      if (!updated || outcome !== "accepted")
+        logger.warn({ renterUserId, outcome }, "CRM event requires operator review");
+    }
+    catch {
+      logger.error({ renterUserId }, "CRM event requires operator review");
+    }
+  }
+
+  async dispatchReadyCrmOutbox(): Promise<void> {
+    const ready = await CrmRegistrationOutbox.find({ state: "ready", attemptCount: 0 }).select("renterUserId").sort({ createdAt: 1 }).limit(50).lean();
+    for (const event of ready)
+      await this.dispatchCrmOutbox(event.renterUserId.toString());
+  }
+
   constructor() {
     this.initializeTransporter();
     this.templateFactory = new EmailTemplateFactory(
@@ -146,52 +204,6 @@ export class EmailService {
         "⚠️  Email service initialization warning",
       );
     }
-  }
-
-  private buildFacilitatorRegisteredAgentReferralLink(
-    matchedAgentFullName: string,
-    renterFullName: string,
-  ): string {
-    const powerFormBase
-      = "https://www.docusign.net/Member/PowerFormSigning.aspx?PowerFormId=9b3a6921-6388-4263-b18d-ba9a16b5bdc5&env=na1";
-    const closingAgentName = encodeURIComponent(
-      matchedAgentFullName?.trim() || "",
-    );
-    const renterName = encodeURIComponent(renterFullName?.trim() || "");
-
-    return `${powerFormBase}&ClosingAgentName=${closingAgentName}&RenterName=${renterName}`;
-  }
-
-  private buildRegisteredAgentReferralLink(
-    registeredAgentFullName: string,
-    matchedAgentFullName: string,
-    renterFullName: string,
-  ): string {
-    const powerFormBase
-      = "https://www.docusign.net/Member/PowerFormSigning.aspx?PowerFormId=31a21874-2095-40c5-960f-92f3d9bcd871&env=na1";
-    const referringAgentName = encodeURIComponent(
-      registeredAgentFullName?.trim() || "",
-    );
-    const closingAgentName = encodeURIComponent(
-      matchedAgentFullName?.trim() || "",
-    );
-    const renterName = encodeURIComponent(renterFullName?.trim() || "");
-
-    return `${powerFormBase}&ReferringAgentName=${referringAgentName}&ClosingAgentName=${closingAgentName}&RenterName=${renterName}`;
-  }
-
-  private buildFacilitatorReferralLink(
-    closingAgentFullName: string,
-    renterFullName: string,
-  ): string {
-    const powerFormBase
-      = "https://www.docusign.net/Member/PowerFormSigning.aspx?PowerFormId=7d64af5b-efbb-43d9-ba13-661821a32c88&env=na1";
-    const closingAgentName = encodeURIComponent(
-      closingAgentFullName?.trim() || "",
-    );
-    const renterName = encodeURIComponent(renterFullName?.trim() || "");
-
-    return `${powerFormBase}&ClosingAgentName=${closingAgentName}&RenterName=${renterName}`;
   }
 
   async sendPasswordResetOTP(
@@ -299,6 +311,7 @@ export class EmailService {
    */
   async sendEmailVerification(
     payload: IEmailVerificationPayload,
+    options?: { singleAttempt?: boolean },
   ): Promise<IEmailResult> {
     try {
       logger.debug(
@@ -325,6 +338,7 @@ export class EmailService {
         replyTo: "support@beforelisted.com",
         subject: `Verification Code | BeforeListed`,
         html,
+        deliveryPolicy: options?.singleAttempt ? "otp-single-attempt" : "sensitive-email",
       };
 
       // Send email
@@ -334,18 +348,12 @@ export class EmailService {
         payload.to,
       );
     }
-    catch (error) {
-      logger.error(
-        {
-          error: error instanceof Error ? error.message : String(error),
-          email: payload.to,
-        },
-        "Failed to send email verification",
-      );
+    catch {
+      logger.error("Failed to send email verification");
 
       return {
         success: false,
-        error: error instanceof Error ? error.message : String(error),
+        error: "Email delivery failed",
         timestamp: new Date(),
         attempt: 1,
         maxAttempts: this.config.maxRetries,
@@ -459,6 +467,9 @@ export class EmailService {
         replyTo: "support@beforelisted.com",
         subject,
         html,
+        text: !payload.isPasswordAutoGenerated && resolvedUserType === "Renter"
+          ? this.templates.renterWelcomeText(payload.userName, payload.registeredAgent)
+          : undefined,
       };
 
       // Send email
@@ -760,7 +771,7 @@ export class EmailService {
   }
 
   async sendAgentAccountDeletedEmail(
-    payload: IAccountDeletedPayload,
+    payload: IAccountDeletedPayload & { secondaryEmail?: string; deletedAgentId?: string },
   ): Promise<IEmailResult> {
     try {
       logger.debug(
@@ -782,12 +793,14 @@ export class EmailService {
         replyTo: "support@beforelisted.com",
         subject: "Your BeforeListed Agent Account Has Been Deleted",
         html,
+        ...(payload.deletedAgentId ? { secondaryEventId: `agent-deleted:${payload.deletedAgentId}` } : {}),
       };
 
       return await this.sendEmail(
         emailOptions,
         "AGENT_ACCOUNT_DELETED",
         payload.to,
+        payload.secondaryEmail && payload.deletedAgentId ? { recipient: payload.secondaryEmail, agentUserId: payload.deletedAgentId } : undefined,
       );
     }
     catch (error) {
@@ -939,6 +952,7 @@ export class EmailService {
         payload.submittedAt,
         this.config.logoUrl,
         this.config.brandColor,
+        payload.agentNotes,
       );
 
       const emailOptions: IEmailOptions = {
@@ -1330,7 +1344,7 @@ export class EmailService {
         "Sending renter request confirmation to agent",
       );
 
-      const html = agentRenterRequestConfirmationTemplate(
+      const render = (timeline: string | undefined) => agentRenterRequestConfirmationTemplate(
         payload.agentName,
         payload.renterName,
         payload.renterEmail,
@@ -1347,17 +1361,20 @@ export class EmailService {
         payload.features,
         payload.preferencesByOrder,
         payload.submittedAt,
-        payload.purchaseTimeline,
+        timeline,
         this.config.logoUrl,
         this.config.brandColor,
       );
 
+      const html = render(payload.purchaseTimeline);
       const emailOptions: IEmailOptions = {
         to: { email: payload.to, name: payload.agentName },
         cc: payload.cc && payload.cc.length > 0 ? payload.cc : undefined,
         replyTo: "support@beforelisted.com",
         subject: "New renter request submitted | BeforeListed\u2122",
         html,
+        ...(payload.requestId ? { secondaryEventId: `new-request:${payload.requestId}` } : {}),
+        text: buyerInterestPlainText(render, payload.purchaseTimeline),
       };
 
       return await this.sendEmail(
@@ -1530,43 +1547,28 @@ export class EmailService {
    */
   async sendMatchReferralAcknowledgmentToMatchingAgent(
     payload: IMatchReferralAcknowledgmentToMatchingAgentPayload,
-  ): Promise<IEmailResult> {
+  ): Promise<IEmailResult & { referralStatus?: "included" | "not_applicable" | "unresolved"; referralErrorCode?: ReferralFailureReason }> {
     try {
       logger.debug(
-        { email: payload.to },
+        { templateType: "MATCH_REFERRAL_ACKNOWLEDGMENT" },
         "Sending match referral acknowledgment to matching agent",
       );
 
-      const referralAgreement = payload.requestRepresentedByTuvalMor
-        ? {
-            variant: "16A" as const,
-            facilitatorRegisteredLink:
-              this.buildFacilitatorRegisteredAgentReferralLink(
-                payload.matchedAgentName,
-                payload.renterFullName,
-              ),
-          }
-        : payload.matchedAgentIsTuvalMor
-          ? {
-              variant: "16C" as const,
-              registeredAgentLink: this.buildRegisteredAgentReferralLink(
-                payload.registeredAgentFullName,
-                payload.matchedAgentName,
-                payload.renterFullName,
-              ),
-            }
-          : {
-              variant: "16B" as const,
-              registeredAgentLink: this.buildRegisteredAgentReferralLink(
-                payload.registeredAgentFullName,
-                payload.matchedAgentName,
-                payload.renterFullName,
-              ),
-              facilitatorLink: this.buildFacilitatorReferralLink(
-                payload.matchedAgentName,
-                payload.renterFullName,
-              ),
-            };
+      const decision = resolveReferralDecision({
+        representation: "renter",
+        scope: payload.referralScope,
+        registeredAgentIsTuval: payload.referralRegisteredAgentIsTuval,
+        matchedAgentIsTuval: payload.matchedAgentIsTuvalMor,
+        isOwnRenter: payload.referralIsOwnRenter,
+        registeredAgentName: payload.referralRegisteredAgentName,
+        matchedAgentName: payload.referralMatchedAgentName,
+        renterName: payload.renterFullName,
+      });
+      if (decision.status === "unresolved") {
+        logger.error({ templateType: "MATCH_REFERRAL_ACKNOWLEDGMENT", code: decision.reason }, "Referral notification not sent: required agreement facts unresolved");
+        return { success: false, error: "Referral agreement facts unresolved", timestamp: new Date(), attempt: 0, maxAttempts: this.config.maxRetries, referralStatus: "unresolved", referralErrorCode: decision.reason };
+      }
+      const referralAgreement = decision.status === "included" && decision.agreement.variant !== "29" ? decision.agreement : undefined;
       const html = matchReferralAcknowledgmentToMatchingAgentTemplate(
         payload.matchedAgentName,
         payload.renterFullName,
@@ -1586,24 +1588,22 @@ export class EmailService {
         html,
       };
 
-      return await this.sendEmail(
+      const delivery = await this.sendEmail(
         emailOptions,
         "MATCH_REFERRAL_ACKNOWLEDGMENT",
         payload.to,
       );
+      return { ...delivery, referralStatus: decision.status };
     }
-    catch (error) {
+    catch {
       logger.error(
-        {
-          error: error instanceof Error ? error.message : String(error),
-          email: payload.to,
-        },
+        { templateType: "MATCH_REFERRAL_ACKNOWLEDGMENT" },
         "Failed to send match referral acknowledgment to matching agent",
       );
 
       return {
         success: false,
-        error: error instanceof Error ? error.message : String(error),
+        error: "Referral notification failed",
         timestamp: new Date(),
         attempt: 1,
         maxAttempts: this.config.maxRetries,
@@ -1613,13 +1613,32 @@ export class EmailService {
 
   async sendOwnerRepresentationMatchReferralAcknowledgment(
     payload: IOwnerRepresentationMatchReferralAcknowledgmentPayload,
-  ): Promise<IEmailResult> {
+  ): Promise<IEmailResult & { referralStatus?: "included" | "not_applicable" | "unresolved"; referralErrorCode?: ReferralFailureReason }> {
     try {
       logger.debug(
-        { email: payload.to },
+        { templateType: "OWNER_REPRESENTATION_MATCH_REFERRAL_ACKNOWLEDGMENT" },
         "Sending owner representation match referral acknowledgment",
       );
 
+      const decision = resolveReferralDecision({
+        representation: "owner",
+        scope: payload.referralScope,
+        registeredAgentIsTuval: payload.referralRegisteredAgentIsTuval,
+        isOwnRenter: payload.referralIsOwnRenter,
+        registeredAgentName: payload.referralRegisteredAgentName,
+        renterName: payload.renterFullName,
+      });
+      const inconsistentTuvalIdentity = decision.status !== "not_applicable"
+        && typeof payload.requestRepresentedByTuvalMor === "boolean"
+        && typeof payload.referralRegisteredAgentIsTuval === "boolean"
+        && payload.requestRepresentedByTuvalMor !== payload.referralRegisteredAgentIsTuval;
+      const referralErrorCode: ReferralFailureReason | undefined = inconsistentTuvalIdentity
+        ? "CONFLICTING_REGISTERED_AGENT_IDENTITY"
+        : decision.status === "unresolved" ? decision.reason : undefined;
+      if (referralErrorCode) {
+        logger.error({ templateType: "OWNER_REPRESENTATION_MATCH_REFERRAL_ACKNOWLEDGMENT", code: referralErrorCode }, "Referral notification not sent: required agreement facts unresolved");
+        return { success: false, error: "Referral agreement facts unresolved", timestamp: new Date(), attempt: 0, maxAttempts: this.config.maxRetries, referralStatus: "unresolved", referralErrorCode };
+      }
       const html = ownerRepresentationMatchReferralAcknowledgmentTemplate(
         payload.registeredAgentFirstName,
         payload.renterFullName,
@@ -1636,12 +1655,7 @@ export class EmailService {
         this.config.logoUrl,
         this.config.brandColor,
         payload.requestRepresentedByTuvalMor,
-        payload.requestRepresentedByTuvalMor
-          ? undefined
-          : this.buildFacilitatorReferralLink(
-              payload.registeredAgentFullName,
-              payload.renterFullName,
-            ),
+        !inconsistentTuvalIdentity && decision.status === "included" && decision.agreement.variant === "29" ? decision.agreement.facilitatorLink : undefined,
         payload.matchSummary,
         payload.additionalOpportunity,
       );
@@ -1659,24 +1673,22 @@ export class EmailService {
         html,
       };
 
-      return await this.sendEmail(
+      const delivery = await this.sendEmail(
         emailOptions,
         "OWNER_REPRESENTATION_MATCH_REFERRAL_ACKNOWLEDGMENT",
         payload.to,
       );
+      return { ...delivery, referralStatus: decision.status };
     }
-    catch (error) {
+    catch {
       logger.error(
-        {
-          error: error instanceof Error ? error.message : String(error),
-          email: payload.to,
-        },
+        { templateType: "OWNER_REPRESENTATION_MATCH_REFERRAL_ACKNOWLEDGMENT" },
         "Failed to send owner representation match referral acknowledgment",
       );
 
       return {
         success: false,
-        error: error instanceof Error ? error.message : String(error),
+        error: "Referral notification failed",
         timestamp: new Date(),
         attempt: 1,
         maxAttempts: this.config.maxRetries,
@@ -2186,18 +2198,19 @@ export class EmailService {
         "Sending renter registration verified notification to admin",
       );
 
-      const html = renterRegistrationVerifiedAdminTemplate(
+      const render = (timeline: string | undefined) => renterRegistrationVerifiedAdminTemplate(
         payload.renterName,
         payload.renterPhone,
         payload.renterEmail,
         payload.registrationDate,
         payload.registeredAgentName,
         payload.registeredAgentBrokerage,
-        payload.purchaseTimeline,
+        timeline,
         this.config.logoUrl,
         this.config.brandColor,
       );
 
+      const html = render(payload.purchaseTimeline);
       const registeredAgentEmail = payload.registeredAgentEmail?.trim();
       const adminEmail = payload.to.trim().toLowerCase();
       const cc
@@ -2212,6 +2225,8 @@ export class EmailService {
         replyTo: "support@beforelisted.com",
         subject: "New Renter Registration Completed | BeforeListed\u2122",
         html,
+        secondaryEventId: payload.secondaryEventId,
+        text: buyerInterestPlainText(render, payload.purchaseTimeline),
       };
 
       return await this.sendEmail(
@@ -2361,24 +2376,19 @@ export class EmailService {
         to: { email: payload.to, name: payload.userName },
         subject: `Welcome to BeforeListed - Your Account is Ready`,
         html,
+        deliveryPolicy: "sensitive-email",
         priority: "high",
       };
 
       // Send email
       return await this.sendEmail(emailOptions, "ADMIN_REFERRAL", payload.to);
     }
-    catch (error) {
-      logger.error(
-        {
-          error: error instanceof Error ? error.message : String(error),
-          email: payload.to,
-        },
-        "Failed to send admin referral email",
-      );
+    catch {
+      logger.error("Failed to send admin referral email");
 
       return {
         success: false,
-        error: error instanceof Error ? error.message : String(error),
+        error: "Email delivery failed",
         timestamp: new Date(),
         attempt: 1,
         maxAttempts: this.config.maxRetries,
@@ -2521,21 +2531,60 @@ export class EmailService {
     options: IEmailOptions,
     templateType: string,
     recipientEmail: string,
+    detachedSecondary?: { recipient: string; agentUserId: string },
   ): Promise<IEmailResult> {
     const startTime = Date.now();
+    let hasSecondaryIntent = false;
 
     try {
+      const prepared: string[] = [];
+      let outbox: ReturnType<typeof configuredSecondaryCopyOutbox>["outbox"] | undefined;
+      let preparationStage = "recipient_lookup";
+      try {
+        const targets = await findSecondarySystemTargets(options);
+        const detached = eligibleDetachedSecondary(options, detachedSecondary?.recipient);
+        if (detached && detachedSecondary && !targets.some(target => target.agentUserId === detachedSecondary.agentUserId))
+          targets.push({ agentUserId: detachedSecondary.agentUserId, recipient: detached });
+        hasSecondaryIntent = targets.length > 0;
+        if (targets.length) {
+          preparationStage = "encryption_configuration";
+          const configured = configuredSecondaryCopyOutbox(this.transporter);
+          outbox = configured.outbox;
+          // Every primary invocation is a separate dispatch, even for the same business event.
+          const eventId = `${options.secondaryEventId || "dispatch"}:${randomUUID()}`;
+          const preparedOptions = this.withDefaultEmailLogo(options);
+          preparationStage = "intent_persistence";
+          for (const target of targets)
+            prepared.push(await outbox.prepare(eventId, target.agentUserId, templateType, target.recipient, preparedOptions, new Date(Date.now() + configured.retentionMs)));
+        }
+      }
+      catch {
+        if (outbox) {
+          for (const id of prepared) {
+            await outbox.markPrimaryUnconfirmed(id).catch(() => logger.error({ templateType }, "Partially prepared secondary intent requires reconciliation"));
+          }
+        }
+        logger.error({ templateType, stage: preparationStage, preparedCount: prepared.length }, "Primary email blocked: secondary intent preparation requires operator review");
+        throw new Error("Secondary copy preparation failed");
+      }
       const response = await this.transporter.send(
-        this.withDefaultEmailLogo(options),
+        this.withDefaultEmailLogo(hasSecondaryIntent && !options.deliveryPolicy ? { ...options, deliveryPolicy: "sensitive-email" } : options),
       );
 
       const duration = Date.now() - startTime;
+      const outcome = deliveryOutcome(response);
 
-      if (response.error) {
+      if (outcome === "failed" || outcome === "uncertain") {
+        if (outbox) {
+          try {
+            for (const id of prepared)
+              await outbox.markPrimaryUnconfirmed(id);
+          }
+          catch { logger.error({ templateType }, "Secondary copy primary outcome requires review"); }
+        }
         logger.error(
           {
-            email: recipientEmail,
-            error: response.error.message,
+            outcome,
             duration: `${duration}ms`,
             attempts: response.retries + 1,
           },
@@ -2544,24 +2593,40 @@ export class EmailService {
 
         return {
           success: false,
-          error: response.error.message,
+          deliveryOutcome: outcome,
+          error: hasSecondaryIntent || options.deliveryPolicy === "sensitive-email" || options.deliveryPolicy === "otp-single-attempt" ? "Email delivery failed" : response.error?.message || "Email delivery failed",
           timestamp: response.timestamp,
           attempt: response.retries + 1,
           maxAttempts: this.config.maxRetries,
         };
       }
 
-      logger.info(
-        {
-          messageId: response.messageId,
-          email: recipientEmail,
-          duration: `${duration}ms`,
-        },
-        `✅ Email sent successfully: ${templateType}`,
-      );
+      if (outcome === "suppressed") {
+        logger.info({ templateType }, "Email delivery suppressed");
+      }
+      else {
+        logger.info(
+          { messageId: response.messageId, duration: `${duration}ms` },
+          `Provider submission accepted: ${templateType}`,
+        );
+      }
+
+      if (outbox) {
+        try {
+          for (const id of prepared) {
+            if (outcome !== "accepted" || !response.messageId || response.messageId === "undefined")
+              await outbox.markPrimaryUnconfirmed(id);
+            else
+              await outbox.markPrimaryAccepted(id);
+          }
+        }
+        catch { logger.error({ templateType }, "Secondary copy primary outcome requires review"); }
+      }
 
       return {
-        success: true,
+        success: outcome === "accepted" || outcome === "suppressed",
+        deliveryOutcome: outcome,
+        ...(outcome === "suppressed" ? { skipped: true } : {}),
         messageId: response.messageId,
         timestamp: response.timestamp,
         attempt: response.retries + 1,
@@ -2571,15 +2636,14 @@ export class EmailService {
     catch (error) {
       logger.error(
         {
-          error: error instanceof Error ? error.message : String(error),
-          email: recipientEmail,
+          reason: "dispatch_or_preparation_failed",
         },
         `❌ Unexpected error sending email: ${templateType}`,
       );
 
       return {
         success: false,
-        error: error instanceof Error ? error.message : String(error),
+        error: hasSecondaryIntent || options.deliveryPolicy === "sensitive-email" || options.deliveryPolicy === "otp-single-attempt" ? "Email delivery failed" : error instanceof Error ? error.message : String(error),
         timestamp: new Date(),
         attempt: 1,
         maxAttempts: this.config.maxRetries,
@@ -2587,13 +2651,19 @@ export class EmailService {
     }
   }
 
+  async recoverSecondaryCopies(): Promise<void> {
+    const { outbox } = configuredSecondaryCopyOutbox(this.transporter);
+    await outbox.recoverReady();
+    await outbox.eraseExpiredPayloads();
+  }
+
   private withDefaultEmailLogo(options: IEmailOptions): IEmailOptions {
     const sanitizedOptions = {
       ...options,
-      html: replaceLegacyEmailSiteUrls(options.html),
+      html: options.html ? replaceLegacyEmailSiteUrls(options.html) : options.html,
     };
 
-    if (!sanitizedOptions.html.includes(EMAIL_LOGO_CONTENT_ID)) {
+    if (!sanitizedOptions.html?.includes(EMAIL_LOGO_CONTENT_ID)) {
       return sanitizedOptions;
     }
 

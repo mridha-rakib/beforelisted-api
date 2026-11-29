@@ -319,6 +319,7 @@ const matchApartmentInputSchema = z.object({
 
 export const agentMatchSearchSchema = z.object({
   body: matchApartmentInputSchema.extend({
+    directRenters: z.boolean().default(false),
     page: z.coerce.number().positive().default(1),
     limit: z.coerce.number().positive().max(100).default(10),
   }),
@@ -429,6 +430,8 @@ export const updateRequestVisibilitySchema = z.object({
   }),
   body: z.object({
     visibility: z.enum(["PRIVATE", "SHARED"]),
+    shareEventId: z.string().uuid().optional(),
+    notes: z.string().max(350).optional(),
   }),
 });
 

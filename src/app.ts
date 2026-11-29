@@ -16,8 +16,10 @@ import { errorHandler } from "@/middlewares/error-handler.middleware";
 import { notFound } from "@/middlewares/not-found.middleware";
 import rootRouter from "@/routes/index.route.js";
 
+import { createCorsOriginPolicy } from "./config/cors-policy.js";
 import { env } from "./env.js";
 import { pinoLogger } from "./middlewares/pino-logger.js";
+import { marketingOneClickRouter } from "./modules/renter/marketing-one-click.route.js";
 import {
   installMongooseQueryObserver,
   performanceObserverMiddleware,
@@ -28,69 +30,12 @@ const app: Application = express();
 // The production API is reached through one reverse proxy. Without this,
 // rate limiting would see the proxy as every client's IP address.
 app.set("trust proxy", env.TRUST_PROXY_HOPS);
+// Token-bearing RFC8058 requests bypass URL/body logging and observability.
+app.use(`${env.BASE_URL}/renter/marketing/one-click`, marketingOneClickRouter);
 
 installMongooseQueryObserver();
 
-const configuredOrigins = [
-  env.CLIENT_URL,
-  "https://beforelisted.com",
-  "https://www.beforelisted.com",
-  "https://dashboard.beforelisted.com",
-  "https://rental-pennymore-dashboard.vercel.app",
-  ...(env.CORS_ORIGINS?.split(",") ?? []),
-];
-
-function normalizeOrigin(origin: string) {
-  try {
-    const url = new URL(origin.trim());
-    return `${url.protocol}//${url.host}`;
-  }
-  catch {
-    return origin.trim().replace(/\/$/, "");
-  }
-}
-
-const allowedOrigins = new Set(
-  configuredOrigins.map(normalizeOrigin).filter(Boolean),
-);
-
-const allowedVercelOriginPatterns = [
-  /^https:\/\/rental-pennymore-frontend(?:-[a-z0-9-]+)?\.vercel\.app$/,
-  /^https:\/\/rental-pennymore-dashboard(?:-[a-z0-9-]+)?\.vercel\.app$/,
-];
-
-const allowedDevOriginPatterns
-  = env.NODE_ENV === "production"
-    ? []
-    : [
-        /^https?:\/\/localhost(?::\d+)?$/,
-        /^https?:\/\/127\.0\.0\.1(?::\d+)?$/,
-        /^https:\/\/[a-z0-9-]+\.ngrok-free\.dev$/,
-        /^https:\/\/[a-z0-9-]+\.ngrok\.app$/,
-        /^https:\/\/[a-z0-9-]+\.ngrok\.io$/,
-      ];
-
-[
-  "http://localhost:3000",
-  "http://127.0.0.1:3000",
-  "http://127.0.0.1:3001",
-  "http://localhost:3001",
-  "http://localhost:3002",
-  "http://127.0.0.1:6060",
-  "https://evict-spender-unaware.ngrok-free.dev",
-].forEach(origin => allowedOrigins.add(origin));
-
-function isAllowedOrigin(origin: string) {
-  const normalizedOrigin = normalizeOrigin(origin);
-
-  return (
-    allowedOrigins.has(normalizedOrigin)
-    || allowedVercelOriginPatterns.some(pattern =>
-      pattern.test(normalizedOrigin),
-    )
-    || allowedDevOriginPatterns.some(pattern => pattern.test(normalizedOrigin))
-  );
-}
+const isAllowedOrigin = createCorsOriginPolicy(env.CLIENT_URL, env.CORS_ORIGINS, env.NODE_ENV);
 
 app.use(
   cors({
