@@ -28,7 +28,7 @@ function isHttpsUrlWithoutQuery(value: string): boolean {
   }
 }
 
-function isProductionSite(value: string): boolean {
+export function isProductionSite(value: string): boolean {
   try {
     return PRODUCTION_SITE_HOSTS.has(new URL(value.trim()).hostname.toLowerCase());
   }

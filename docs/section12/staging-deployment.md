@@ -33,7 +33,7 @@ Every job uses only the process's own `MONGO_URI` and Postmark token. Keeping th
 | `SALT_ROUNDS` | Default `12` | no | |
 | `POSTMARK_API_TOKEN` | Dedicated staging/test server token | yes | Owner-supplied. Never the production server |
 | `POSTMARK_MESSAGE_STREAM` | The transactional stream ID | no | Startup refuses `broadcast` |
-| `POSTMARK_SANDBOX_MODE` | `true` | no | Suppresses all Postmark calls. Set `false` only inside an authorized provider-test window |
+| `POSTMARK_SANDBOX_MODE` | `true` | no | Suppresses all Postmark calls, including the startup connection check. In production mode it is honoured only when `CLIENT_URL` is not the production site (corrected 2026-11-29; earlier builds ignored it whenever `NODE_ENV=production`). Set `false` only inside an authorized provider-test window |
 | `MOVING_DISCOUNT_CODES_EMAIL_ENABLED` | `false` | no | |
 | `EMAIL_FROM_NAME`, `EMAIL_FROM_ADDRESS`, `EMAIL_REPLY_TO` | Approved, verified staging sender | no | Owner-supplied sender |
 | `EMAIL_LOGO_URL`, `EMAIL_BRAND_COLOR` | Defaults | no | |
