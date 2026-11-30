@@ -11,6 +11,7 @@ export interface ProductionConfigurationInput {
   CLIENT_URL?: string;
   CORS_ORIGINS?: string;
   PUBLIC_API_BASE_URL?: string;
+  PUBLIC_SITE_URL?: string;
   ENABLE_SCHEDULED_JOBS?: string;
   ENABLE_OUTBOX_WORKERS?: string;
 }
@@ -87,6 +88,15 @@ export function productionConfigurationErrors(config: ProductionConfigurationInp
   }
   else if (!isProductionSite(config.CLIENT_URL ?? DEFAULT_CLIENT_URL)) {
     errors.push("PUBLIC_API_BASE_URL is required when CLIENT_URL is not the production site");
+  }
+
+  // Site links: a set PUBLIC_SITE_URL must be a plain HTTPS origin, and the
+  // production site may only point its links at the production site.
+  if (config.PUBLIC_SITE_URL) {
+    if (!isHttpsOrigin(config.PUBLIC_SITE_URL))
+      errors.push("PUBLIC_SITE_URL must be an HTTPS origin without path, query or credentials");
+    else if (isProductionSite(config.CLIENT_URL ?? DEFAULT_CLIENT_URL) && !isProductionSite(config.PUBLIC_SITE_URL))
+      errors.push("PUBLIC_SITE_URL must be the production site when CLIENT_URL is the production site");
   }
 
   // Background work must be an explicit decision in production, so a staging

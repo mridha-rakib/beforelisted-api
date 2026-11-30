@@ -122,6 +122,10 @@ const envSchema = z.object({
   CORS_ORIGINS: z.string().optional(),
   // Public API base URL including BASE_URL, used for email links that must record state immediately.
   PUBLIC_API_BASE_URL: z.string().url().optional(),
+  // Frontend origin for BeforeListed-owned links (email, referral links, redirects).
+  // Leave unset in production (links use https://beforelisted.com); staging and
+  // acceptance deployments set their own HTTPS frontend origin.
+  PUBLIC_SITE_URL: z.string().url().optional(),
   // Pino log verbosity; choose per environment, usually info in production and debug locally.
   LOG_LEVEL: z
     .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])

@@ -16,7 +16,7 @@ import {
 import { env } from "@/env";
 import { logger } from "@/middlewares/pino-logger";
 import { NotificationService } from "@/modules/notification/notification.service";
-import { emailSiteUrl } from "@/services/email-branding";
+import { emailSiteUrl, siteOrigin } from "@/services/email-branding";
 import { emailService } from "@/services/email.service";
 import { ExcelService } from "@/services/excel.service";
 import {
@@ -2578,7 +2578,7 @@ export class PreMarketService {
     requestId: string,
     isRegisteredAgent: boolean,
   ): string {
-    const baseUrl = emailSiteUrl();
+    const baseUrl = siteOrigin();
     return isRegisteredAgent
       ? `${baseUrl}/agent/dashboard/${requestId}`
       : `${baseUrl}/agent/matches/${requestId}`;
@@ -2647,7 +2647,7 @@ export class PreMarketService {
       return env.PUBLIC_API_BASE_URL.replace(/\/+$/, "");
     }
 
-    const clientUrl = emailSiteUrl();
+    const clientUrl = siteOrigin();
 
     try {
       const clientHostname = new URL(clientUrl).hostname.toLowerCase();

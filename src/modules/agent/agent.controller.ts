@@ -6,6 +6,7 @@ import { COOKIE_CONFIG } from "@/config/cookie.config";
 import { ROLES } from "@/constants/app.constants";
 import { asyncHandler } from "@/middlewares/async-handler.middleware";
 import { logger } from "@/middlewares/pino-logger";
+import { emailSiteUrl } from "@/services/email-branding";
 import {
   BadRequestException,
   ForbiddenException,
@@ -143,10 +144,10 @@ export class AgentController {
       const stats = await this.service.getReferralStats(userId);
       const referralCode = stats.referralCode;
       const referralLink = referralCode
-        ? `https://beforelisted.com/signup/renter?ref=${referralCode}`
+        ? emailSiteUrl(`/signup/renter?ref=${encodeURIComponent(referralCode)}`)
         : null;
       const loginLink = referralCode
-        ? `https://beforelisted.com/signin?ref=${referralCode}`
+        ? emailSiteUrl(`/signin?ref=${encodeURIComponent(referralCode)}`)
         : null;
 
       // Return formatted response

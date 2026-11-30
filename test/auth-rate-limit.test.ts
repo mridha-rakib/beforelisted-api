@@ -11,6 +11,8 @@ import passwordResetRouter from "../src/modules/password/password.route.js";
 vi.mock("../src/modules/auth/auth.controller", () => ({
   AuthController: class {
     login = vi.fn();
+    adminLogin = vi.fn();
+    adminRefreshToken = vi.fn();
     verifyEmail = vi.fn();
     resendVerificationCode = vi.fn();
     verifyOTP = vi.fn();
@@ -54,6 +56,7 @@ describe("authentication rate limiting", () => {
     }
 
     expect(routeUsesAuthLimiter(authRouter, "/refresh-token")).toBe(false);
+    expect(routeUsesAuthLimiter(authRouter, "/admin/refresh-token")).toBe(false);
     expect(routeUsesAuthLimiter(passwordResetRouter, "/reset-password")).toBe(
       false,
     );
