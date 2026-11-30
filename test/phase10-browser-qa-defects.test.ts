@@ -179,6 +179,21 @@ describe("invalid, malformed and expired tokens", () => {
   });
 });
 
+describe("category icon upload limits", () => {
+  it("rejects an icon over 1 MB with 400, not 500", async () => {
+    const multer = (await import("multer")).default;
+    const { CATEGORY_ICON_MAX_BYTES } = await import("../src/modules/moving-discounts/category-icon.js");
+    const app = express();
+    app.post("/icon", multer({ storage: multer.memoryStorage(), limits: { fileSize: CATEGORY_ICON_MAX_BYTES, files: 1 } }).single("icon"), (_req, res) => {
+      res.sendStatus(204);
+    });
+    app.use(errorHandler);
+    const response = await request(app).post("/icon").attach("icon", Buffer.alloc(CATEGORY_ICON_MAX_BYTES + 1), { filename: "big.png", contentType: "image/png" }).expect(400);
+    expect(response.body.errorCode).toBe("REQUEST_TOO_LARGE");
+    await request(app).post("/icon").attach("icon", Buffer.alloc(16), { filename: "ok.png", contentType: "image/png" }).expect(204);
+  });
+});
+
 describe("D-01 renter registration without a referral code", () => {
   const body = { email: "renter@example.invalid", password: "password123", fullName: "Riley Example", phoneNumber: "(555) 123-4567" };
 
