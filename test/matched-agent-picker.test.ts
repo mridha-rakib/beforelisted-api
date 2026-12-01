@@ -3,8 +3,8 @@
 import { Types } from "mongoose";
 import { describe, expect, it, vi } from "vitest";
 
-import { PreMarketService } from "../src/modules/pre-market/pre-market.service";
-import { TransactionHelper } from "../src/utils/transaction.utils";
+import { PreMarketService } from "../src/modules/pre-market/pre-market.service.js";
+import { TransactionHelper } from "../src/utils/transaction.utils.js";
 
 /**
  * Tests for the matched-agent picker (`resolveMatchedAgentForView` +
@@ -18,7 +18,6 @@ import { TransactionHelper } from "../src/utils/transaction.utils";
  *  - Unmatch writes an audit document to `grantaccess_unmatch_audit` before
  *    flipping the grant's status to "rejected".
  */
-
 
 const REQUEST_ID = "507f1f77bcf86cd799439500";
 const AGENT_ID_OLDEST = "507f1f77bcf86cd799439601"; // Ayana
@@ -94,7 +93,7 @@ function buildService(opts?: {
     findByIds: vi
       .fn()
       .mockImplementation(async (ids: string[]) =>
-        ids.map((id) => ({
+        ids.map(id => ({
           _id: id,
           fullName:
             id === AGENT_ID_OLDEST
@@ -113,6 +112,15 @@ function buildService(opts?: {
 }
 
 describe("matched-agent picker", () => {
+  it("skips malformed agent-less grants in both single and batch presentation", async () => {
+    const service = buildService({
+      grantRecords: [{ ...grantOldest, agentId: undefined }, grantMiddle],
+      parentRequestViewedBy: [new Types.ObjectId(AGENT_ID_MIDDLE)],
+    });
+    expect((await service.resolveMatchedAgentForView(VIEWER_AGENT_ID, REQUEST_ID))?.agentId).toBe(AGENT_ID_MIDDLE);
+    const batch = await service.buildMatchedAgentByRequestId([REQUEST_ID], VIEWER_AGENT_ID);
+    expect(batch.get(REQUEST_ID)?.agentId).toBe(AGENT_ID_MIDDLE);
+  });
   it("resolveMatchedAgentForView returns the OLDEST qualifying grant", async () => {
     const service = buildService({
       // Repository now sorts ascending (oldest first), so the picker
@@ -271,7 +279,7 @@ describe("unmatch audit log", () => {
     };
 
     // Mock the email service so we don't actually try to send.
-    const emailServiceModule = await import("../src/services/email.service");
+    const emailServiceModule = await import("../src/services/email.service.js");
     const emailSpy = vi
       .spyOn(emailServiceModule.emailService, "sendAgentUnmatchedNotification")
       .mockResolvedValue({ success: true } as any);

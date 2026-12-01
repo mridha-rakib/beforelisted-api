@@ -11,7 +11,7 @@ import { AuthController } from "./auth.controller.js";
 const router = Router();
 const authController = new AuthController();
 
-router.post("/admin/login", authLimiter, authController.login);
+router.post("/admin/login", authLimiter, authController.adminLogin);
 router.post("/login", authLimiter, authController.login);
 
 router.post("/verify-email", authLimiter, authController.verifyEmail);
@@ -25,6 +25,7 @@ router.post(
 router.post("/verify-otp", authLimiter, authController.verifyOTP);
 
 router.post("/refresh-token", apiLimiter, authController.refreshToken);
+router.post("/admin/refresh-token", apiLimiter, authController.adminRefreshToken);
 
 router.use("/", passwordResetRoutes);
 

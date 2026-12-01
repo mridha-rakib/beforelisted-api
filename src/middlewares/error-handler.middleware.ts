@@ -206,6 +206,18 @@ export const errorHandler: ErrorRequestHandler = (
     });
   }
 
+  // Upload limits (file size, file/field counts) are client errors, not 500s.
+  if (error.name === "MulterError") {
+    const tooLarge = error.code === "LIMIT_FILE_SIZE";
+    return res.status(HTTPSTATUS.BAD_REQUEST).json({
+      success: false,
+      message: tooLarge ? "Uploaded file is too large" : "Invalid file upload",
+      errorCode: tooLarge ? ErrorCodeEnum.REQUEST_TOO_LARGE : ErrorCodeEnum.VALIDATION_ERROR,
+      requestId,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
   if (error.status === 429) {
     return res.status(HTTPSTATUS.TOO_MANY_REQUESTS).json({
       success: false,

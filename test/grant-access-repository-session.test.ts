@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { GrantAccessRepository } from "../src/modules/grant-access/grant-access.repository";
+import { GrantAccessRepository } from "../src/modules/grant-access/grant-access.repository.js";
 
 describe("GrantAccessRepository transaction sessions", () => {
   for (const useSession of [true, false]) {

@@ -1,17 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { AgentOpportunityMessageHistoryService } from "../src/modules/agent/agent-opportunity-message-history.service";
-import { AgentProfileRepository } from "../src/modules/agent/agent.repository";
+import { AgentOpportunityMessageHistoryService } from "../src/modules/agent/agent-opportunity-message-history.service.js";
+import { AgentProfileRepository } from "../src/modules/agent/agent.repository.js";
 
-const profileWithHistory = (
-  ownerRepresentation: string[] = [],
-  renterRepresentation: string[] = [],
-) => ({
-  opportunityMessageHistory: {
-    ownerRepresentation,
-    renterRepresentation,
-  },
-});
+function profileWithHistory(ownerRepresentation: string[] = [], renterRepresentation: string[] = []) {
+  return {
+    opportunityMessageHistory: {
+      ownerRepresentation,
+      renterRepresentation,
+    },
+  };
+}
 
 describe("AgentOpportunityMessageHistoryService", () => {
   it("returns separate owner and renter histories capped at ten", async () => {

@@ -4,7 +4,7 @@
 // on /renter/saved-requests or the marketing homepage.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { PreMarketService } from "../src/modules/pre-market/pre-market.service";
+import { PreMarketService } from "../src/modules/pre-market/pre-market.service.js";
 
 describe("PreMarketService.hasActiveRequestForRenter", () => {
   beforeEach(() => {

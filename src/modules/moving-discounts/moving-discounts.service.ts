@@ -1,6 +1,9 @@
 // file: src/modules/moving-discounts/moving-discounts.service.ts
 
+import { randomBytes } from "node:crypto";
+
 import { logger } from "@/middlewares/pino-logger";
+import { S3Service } from "@/services/s3.service";
 import {
   BadRequestException,
   NotFoundException,
@@ -21,6 +24,7 @@ import type {
   UpdateItemPayload,
 } from "./moving-discounts.types.js";
 
+import { validateCategoryIcon } from "./category-icon.js";
 import {
   MovingDiscountCategoryRepository,
   MovingDiscountItemRepository,
@@ -131,6 +135,30 @@ export class MovingDiscountService {
   // ============================================
   // CATEGORIES
   // ============================================
+
+  async uploadCategoryIcon(id: string, adminId: string, buffer: Buffer, mimeType: string): Promise<IMovingDiscountCategory> {
+    const extension = validateCategoryIcon(buffer, mimeType);
+    await this.getCategoryById(id);
+    const storage = new S3Service();
+    const uploaded = await storage.uploadFile(
+      buffer, 
+      `${randomBytes(16).toString("hex")}.${extension}`, 
+      mimeType,
+      `uploads/moving-discounts/categories/${id}`,
+    );
+    try {
+      const updated = await this.categoryRepo.updateCategory(id, { iconUrl: uploaded.url }, adminId);
+      if (!updated) 
+        throw new NotFoundException("Category not found");
+      return updated;
+    }
+    catch (error) {
+      // A database timeout may have occurred after the update committed.
+      // Keep the object so an uncertain outcome cannot break a saved icon.
+      logger.warn({ categoryId: id }, "Category icon update could not be confirmed");
+      throw error;
+    }
+  }
 
   async getAllCategoriesForAdmin(): Promise<IMovingDiscountCategory[]> {
     return this.categoryRepo.getAllCategories();

@@ -319,6 +319,7 @@ const matchApartmentInputSchema = z.object({
 
 export const agentMatchSearchSchema = z.object({
   body: matchApartmentInputSchema.extend({
+    directRenters: z.boolean().default(false),
     page: z.coerce.number().positive().default(1),
     limit: z.coerce.number().positive().max(100).default(10),
   }),
@@ -427,9 +428,11 @@ export const updateRequestVisibilitySchema = z.object({
   params: z.object({
     requestId: z.string().min(24, "Invalid request ID"),
   }),
+  // Strict: All Market agent notes (removed from this release) and any other
+  // unexpected fields are rejected rather than silently accepted.
   body: z.object({
     visibility: z.enum(["PRIVATE", "SHARED"]),
-  }),
+  }).strict(),
 });
 
 export const toggleShareVisibilitySchema = z.object({

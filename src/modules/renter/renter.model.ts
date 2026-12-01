@@ -2,7 +2,7 @@
 
 import type { Document, Query } from "mongoose";
 
-import { model, Types } from "mongoose";
+import { model, Schema, Types } from "mongoose";
 
 import { BaseSchemaUtil } from "@/utils/base-schema.utils";
 
@@ -13,6 +13,9 @@ export type IRenterModel = {
   fullName: string;
   phoneNumber?: string;
   emailSubscriptionEnabled: boolean;
+  marketing_emails: "Active" | "Unsubscribed";
+  marketing_unsubscribed_date?: Date;
+  marketing_unsubscribed_source?: "Renter" | "Admin";
 
   registrationType: "normal" | "agent_referral" | "admin_referral";
   referredByAgentId?: Types.ObjectId | string;
@@ -42,9 +45,10 @@ export type IRenterModel = {
   completeProfile: (data: Partial<IRenterModel>) => Promise<void>;
 } & Document;
 
-const renterSchema = BaseSchemaUtil.createSchema({
+const renterSchema = BaseSchemaUtil.createSchema<IRenterModel>({
+  // Transaction write fence; ownership remains referredByAgentId.
   userId: {
-    type: Types.ObjectId,
+    type: Schema.Types.ObjectId,
     ref: "User",
     required: true,
     unique: true,
@@ -66,6 +70,21 @@ const renterSchema = BaseSchemaUtil.createSchema({
     type: Boolean,
     default: true,
     index: true,
+  } as any,
+
+  marketing_emails: {
+    type: String,
+    enum: ["Active", "Unsubscribed"],
+    default: "Active",
+  } as any,
+
+  marketing_unsubscribed_date: {
+    type: Date,
+  } as any,
+
+  marketing_unsubscribed_source: {
+    type: String,
+    enum: ["Renter", "Admin"],
   } as any,
 
   registrationType: {

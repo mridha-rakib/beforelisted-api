@@ -23,6 +23,7 @@ export type IEmailOptions = {
   subject: string;
   html: string;
   text?: string;
+  deliveryPolicy?: "crm-single-attempt" | "otp-single-attempt" | "secondary-copy" | "secondary-copy-single-attempt" | "sensitive-email";
   priority?: IEmailPriority;
   attachments?: IEmailAttachment[];
   headers?: Record<string, string>;
@@ -30,19 +31,24 @@ export type IEmailOptions = {
   references?: string[];
   tags?: string[];
   metadata?: Record<string, string>;
+  /** Stable business event when available; never passed to Postmark. */
+  secondaryEventId?: string;
 };
 
 export type IEmailResponse = {
   messageId: string;
   response: string;
+  deliveryOutcome?: "accepted" | "failed" | "uncertain" | "suppressed";
   accepted?: string[];
   rejected?: string[];
   timestamp: Date;
   retries: number;
   error?: Error | null;
+  suppressed?: boolean;
 };
 
 export type IEmailResult = {
+  deliveryOutcome?: "accepted" | "failed" | "uncertain" | "suppressed";
   success: boolean;
   skipped?: boolean;
   messageId?: string;
@@ -54,7 +60,7 @@ export type IEmailResult = {
 
 export type IPostmarkConfig = {
   apiToken: string;
-  messageStream: "outbound" | "broadcast";
+  messageStream: string;
   sandboxMode: boolean;
   serverUrl: string;
   timeout: number;
@@ -73,7 +79,7 @@ export type IEmailConfig = {
 };
 
 export type IEmailTransporter = {
-  send: (options: IEmailOptions) => Promise<IEmailResponse>;
+  send: (options: IEmailOptions, beforeAttempt?: () => Promise<boolean>) => Promise<IEmailResponse>;
   verify: () => Promise<boolean>;
   close: () => Promise<void>;
   isConnectionActive: () => boolean;

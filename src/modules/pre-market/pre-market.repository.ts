@@ -993,7 +993,7 @@ export class PreMarketRepository extends BaseRepository<IPreMarketRequest> {
     // Repeated owner matches keep the latest explicitly selected fee.
     if (brokerFee) {
       const existing = await this.model.findOneAndUpdate(
-        { "_id": requestId, "isDeleted": { $ne: true }, "ownerRepresentationMatches.agentId": agentObjectId },
+        { "_id": requestId, "isDeleted": { $ne: true }, "scope": "Upcoming", "isActive": true, "ownerRepresentationMatches.agentId": agentObjectId },
         { $set: { "ownerRepresentationMatches.$.brokerFee": brokerFee } },
         { new: true },
       ).exec();
@@ -1006,7 +1006,9 @@ export class PreMarketRepository extends BaseRepository<IPreMarketRequest> {
       .findOneAndUpdate(
         {
           "_id": requestId,
-          "isDeleted": { $ne: true },
+          "isDeleted": { $ne: true }, 
+          "scope": "Upcoming", 
+          "isActive": true,
           "ownerRepresentationMatches.agentId": { $ne: agentObjectId },
         },
         {

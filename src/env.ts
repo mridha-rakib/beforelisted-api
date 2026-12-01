@@ -1,6 +1,8 @@
 // file: src/env.ts
 import { z } from "zod/v4";
 
+import { productionConfigurationErrors } from "./config/production-safeguards.js";
+
 const envSchema = z.object({
   // Runtime mode for feature flags and safety checks; set by the hosting platform or local .env.
   NODE_ENV: z
@@ -120,15 +122,30 @@ const envSchema = z.object({
   CORS_ORIGINS: z.string().optional(),
   // Public API base URL including BASE_URL, used for email links that must record state immediately.
   PUBLIC_API_BASE_URL: z.string().url().optional(),
+  // Frontend origin for BeforeListed-owned links (email, referral links, redirects).
+  // Leave unset in production (links use https://beforelisted.com); staging and
+  // acceptance deployments set their own HTTPS frontend origin.
+  PUBLIC_SITE_URL: z.string().url().optional(),
   // Pino log verbosity; choose per environment, usually info in production and debug locally.
   LOG_LEVEL: z
     .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
     .default("info"),
-  // Enables in-process scheduled jobs. Keep false in local development when using production services.
+  // Enables in-process scheduled business jobs (expiration, search confirmation,
+  // Upcoming reminder) in every environment, including production. Required
+  // explicitly in production; keep false on staging unless a test needs it.
   ENABLE_SCHEDULED_JOBS: z
     .enum(["true", "false"])
     .transform(value => value === "true")
     .optional(),
+  // Enables the CRM and secondary-copy outbox workers. Required explicitly in
+  // production; when unset elsewhere it follows ENABLE_SCHEDULED_JOBS.
+  ENABLE_OUTBOX_WORKERS: z
+    .enum(["true", "false"])
+    .transform(value => value === "true")
+    .optional(),
+  // One-time password used only when no system administrator exists. Never
+  // logged; ignored once the administrator exists. Remove after first sign-in.
+  ADMIN_BOOTSTRAP_PASSWORD: z.string().optional(),
 });
 
 const requiredJwtKeys = ["JWT_SECRET", "JWT_REFRESH_SECRET"] as const;
@@ -169,6 +186,13 @@ try {
         `Missing required JWT env vars in production: ${missingJwtKeys.join(
           ", ",
         )}`,
+      );
+    }
+
+    const productionErrors = productionConfigurationErrors(parsedEnv);
+    if (productionErrors.length > 0) {
+      throw new Error(
+        `Unsafe production configuration: ${productionErrors.join("; ")}`,
       );
     }
   }

@@ -813,8 +813,8 @@ export function agentRenterRequestConfirmationTemplate(
   );
   const safeSubmittedAt = escapeHtml(submittedAt || "N/A");
   const buyerInterestLine = purchaseTimeline
-    ? `<p><strong>Buyer interest:</strong><br>Renter indicated intent to buy and interest in upcoming sales in the next ${escapeHtml(purchaseTimeline)}.</p>`
-    : "";
+    ? `<p><strong>Buyer interest:</strong><br> Renter indicated intent to buy and interest in upcoming sales<br> <strong>Purchase Timeline:</strong> ${escapeHtml(purchaseTimeline)}</p>`
+    : `<p><strong>Buyer interest:</strong><br> None</p>`;
 
   return `
 <!DOCTYPE html>
@@ -1583,7 +1583,7 @@ export function matchReferralAcknowledgmentToMatchingAgentTemplate(
       ? `
             <p>At closing, ${safeMatchedAgentFullName} is responsible for submitting the following referral agreement:</p>
 
-            <p>Referral agreement (Facilitator &amp; Registered Agent) <a href="${safeFacilitatorRegisteredLink}">link</a></p>
+            <p>Referral agreement (Facilitator &amp; Registered Agent). <a href="${safeFacilitatorRegisteredLink}">link</a></p>
 `
       : referralAgreement?.variant === "16B"
         ? `
@@ -1596,7 +1596,7 @@ export function matchReferralAcknowledgmentToMatchingAgentTemplate(
           ? `
             <p>At closing, ${safeMatchedAgentFullName} is responsible for submitting the following referral agreement:</p>
 
-            <p>&bull; <a href="${safeRegisteredAgentLink}">Submit Registered Agent Referral Agreement</a></p>
+            <p>Referral agreement (Registered Agent). <a href="${safeRegisteredAgentLink}">link</a></p>
 `
           : "";
 
@@ -1785,9 +1785,11 @@ export function ownerRepresentationMatchReferralAcknowledgmentTemplate(
 
             <p>If you choose to assist this renter whether through or outside the website, and a transaction results, referral fees will apply as outlined in the BeforeListed&trade; Agent Agreement, subject to brokerage approval and payable only upon closing.</p>
 
-            <p>At closing, ${safeRegisteredAgentFullName} is responsible for submitting the following referral agreement:</p>
+            ${facilitatorReferralLink
+              ? `<p>At closing, ${safeRegisteredAgentFullName} is responsible for submitting the following referral agreement:</p>
 
-            <p>&bull; <a href="${safeFacilitatorReferralLink}">Submit Facilitator Referral Agreement</a></p>
+            <p>Referral agreement (Facilitator). <a href="${safeFacilitatorReferralLink}">link</a></p>`
+              : ""}
 `;
 
   return `
@@ -2990,8 +2992,8 @@ export function renterRegistrationVerifiedAdminTemplate(
   const safeRegisteredAgentName = registeredAgentName || "N/A";
   const safeRegisteredAgentBrokerage = registeredAgentBrokerage || "N/A";
   const buyerInterestRow = purchaseTimeline
-    ? `<tr><td>Buyer Interest</td><td>Renter indicated intent to buy and interest in upcoming sales in the next ${escapeHtml(purchaseTimeline)}.</td></tr>`
-    : "";
+    ? `<tr><td>Buyer interest: </td><td> Renter indicated intent to buy and interest in upcoming sales</td></tr><tr><td> Purchase Timeline: </td><td> ${escapeHtml(purchaseTimeline)}</td></tr>`
+    : `<tr><td>Buyer interest: </td><td> None</td></tr>`;
 
   return `
 <!DOCTYPE html>

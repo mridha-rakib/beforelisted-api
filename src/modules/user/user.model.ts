@@ -143,20 +143,17 @@ userSchema.virtual("referralLink").get(function (this: IUser) {
   if (!this.referralCode)
     return null;
 
-  const baseUrl = emailSiteUrl();
-
+  const ref = encodeURIComponent(this.referralCode);
   return this.role === ROLES.ADMIN
-    ? `${baseUrl}/mor-team-form?ref=${this.referralCode}`
-    : `${baseUrl}/signup/renter?ref=${this.referralCode}`;
+    ? emailSiteUrl(`/mor-team-form?ref=${ref}`)
+    : emailSiteUrl(`/signup/renter?ref=${ref}`);
 });
 
 userSchema.virtual("loginLink").get(function (this: IUser) {
   if (!this.referralCode)
     return null;
 
-  const baseUrl = emailSiteUrl();
-
-  return `${baseUrl}/signin?ref=${this.referralCode}`;
+  return emailSiteUrl(`/signin?ref=${encodeURIComponent(this.referralCode)}`);
 });
 
 userSchema.virtual("canRefer").get(function (this: IUser) {

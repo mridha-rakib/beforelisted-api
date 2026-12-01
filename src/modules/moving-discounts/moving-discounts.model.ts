@@ -8,6 +8,7 @@ export type IMovingDiscountCategory = {
   _id: mongoose.Types.ObjectId;
   title: string;
   slug: string;
+  iconUrl?: string;
   order: number;
   isActive: boolean;
   createdBy: mongoose.Types.ObjectId;
@@ -46,6 +47,7 @@ const movingDiscountCategorySchema = new Schema<IMovingDiscountCategory>(
       trim: true,
       lowercase: true,
     },
+    iconUrl: { type: String },
     order: {
       type: Number,
       default: 0,

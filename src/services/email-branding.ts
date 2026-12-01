@@ -1,17 +1,43 @@
 export const DEFAULT_EMAIL_LOGO_URL
   = "cid:beforelisted-email-logo.png";
 export const EMAIL_LOGO_CONTENT_ID = "cid:beforelisted-email-logo.png";
-// Keep every BeforeListed-owned link in outbound email on the production site.
+// BeforeListed-owned links (email, referral links, redirects) point at the
+// production site by default. A non-production deployment such as staging or
+// the temporary acceptance environment names its own frontend origin with
+// PUBLIC_SITE_URL so testers are never sent to production. The value comes
+// only from server configuration, never from request headers; anything other
+// than a plain HTTPS origin is ignored and the production site is used.
 export const EMAIL_SITE_URL = "https://beforelisted.com";
 const LEGACY_EMAIL_SITE_URL_PATTERN
   = /https?:\/\/rental-pennymore-frontend\.vercel\.app(?=[/"'<\s]|$)/gi;
 
+export function parsePublicSiteOrigin(value?: string | null): string | null {
+  if (!value?.trim())
+    return null;
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash)
+      return null;
+    if (url.pathname !== "" && url.pathname !== "/")
+      return null;
+    return url.origin;
+  }
+  catch {
+    return null;
+  }
+}
+
+/** Site origin without a trailing slash, safe to append "/path" to. */
+export function siteOrigin(): string {
+  return parsePublicSiteOrigin(process.env.PUBLIC_SITE_URL) ?? EMAIL_SITE_URL;
+}
+
 export function emailSiteUrl(path: string = "/"): string {
-  return `${EMAIL_SITE_URL}${path.startsWith("/") ? path : `/${path}`}`;
+  return `${siteOrigin()}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
 export function replaceLegacyEmailSiteUrls(html: string): string {
-  return html.replace(LEGACY_EMAIL_SITE_URL_PATTERN, EMAIL_SITE_URL);
+  return html.replace(LEGACY_EMAIL_SITE_URL_PATTERN, siteOrigin());
 }
 
 function stripWrappingQuotes(value: string): string {

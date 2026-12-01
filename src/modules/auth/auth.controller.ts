@@ -3,7 +3,7 @@
 import type { NextFunction, Request, Response } from "express";
 
 import { COOKIE_CONFIG } from "@/config/cookie.config";
-import { MESSAGES } from "@/constants/app.constants";
+import { MESSAGES, ROLES } from "@/constants/app.constants";
 import { asyncHandler } from "@/middlewares/async-handler.middleware";
 import { UnauthorizedException } from "@/utils/app-error.utils";
 import { ApiResponse } from "@/utils/response.utils";
@@ -34,34 +34,56 @@ export class AuthController {
    */
   login = asyncHandler(
     async (req: Request, res: Response, _next: NextFunction) => {
-      const validated = await zParse(loginSchema, req);
-      const result = await this.authService.login(validated.body, {
-        ipAddress: req.ip || req.socket.remoteAddress,
-      });
-
-      res.cookie(
-        COOKIE_CONFIG.REFRESH_TOKEN.name,
-        result.tokens.refreshToken,
-        COOKIE_CONFIG.REFRESH_TOKEN.options,
-      );
-
-      const response: AuthControllerResponse = {
-        user: result.user,
-        accessToken: result.tokens.accessToken,
-        expiresIn: result.tokens.expiresIn,
-        mustChangePassword: result.mustChangePassword,
-        ...(typeof result.title !== "undefined" ? { title: result.title } : {}),
-        ...(typeof result.activationLink !== "undefined"
-          ? { activationLink: result.activationLink }
-          : {}),
-        ...(result.loginLink ? { loginLink: result.loginLink } : {}),
-        ...(result.agentProfile ? { agentProfile: result.agentProfile } : {}),
-        ...(result.referralInfo ? { referralInfo: result.referralInfo } : {}),
-      };
-
-      ApiResponse.success(res, response, MESSAGES.AUTH.LOGIN_SUCCESS);
+      await this.handleLogin(req, res);
     },
   );
+
+  /**
+   * Admin portal login endpoint
+   * POST /auth/admin/login
+   * Valid renter/agent credentials are refused with 403 before any session
+   * token or cookie is issued.
+   */
+  adminLogin = asyncHandler(
+    async (req: Request, res: Response, _next: NextFunction) => {
+      await this.handleLogin(req, res, ROLES.ADMIN);
+    },
+  );
+
+  private async handleLogin(
+    req: Request,
+    res: Response,
+    requiredRole?: string,
+  ): Promise<void> {
+    const validated = await zParse(loginSchema, req);
+    const result = await this.authService.login(
+      validated.body,
+      { ipAddress: req.ip || req.socket.remoteAddress },
+      requiredRole ? { requiredRole } : undefined,
+    );
+
+    res.cookie(
+      COOKIE_CONFIG.REFRESH_TOKEN.name,
+      result.tokens.refreshToken,
+      COOKIE_CONFIG.REFRESH_TOKEN.options,
+    );
+
+    const response: AuthControllerResponse = {
+      user: result.user,
+      accessToken: result.tokens.accessToken,
+      expiresIn: result.tokens.expiresIn,
+      mustChangePassword: result.mustChangePassword,
+      ...(typeof result.title !== "undefined" ? { title: result.title } : {}),
+      ...(typeof result.activationLink !== "undefined"
+        ? { activationLink: result.activationLink }
+        : {}),
+      ...(result.loginLink ? { loginLink: result.loginLink } : {}),
+      ...(result.agentProfile ? { agentProfile: result.agentProfile } : {}),
+      ...(result.referralInfo ? { referralInfo: result.referralInfo } : {}),
+    };
+
+    ApiResponse.success(res, response, MESSAGES.AUTH.LOGIN_SUCCESS);
+  }
 
   /**
    * Verify email with code
@@ -129,6 +151,26 @@ export class AuthController {
       }
 
       const result = await this.authService.refreshAccessToken(refreshToken);
+
+      ApiResponse.success(res, result);
+    },
+  );
+
+  /**
+   * Admin portal session refresh
+   * POST /auth/admin/refresh-token
+   * Issues an access token only for an Admin refresh session (403 otherwise).
+   */
+  adminRefreshToken = asyncHandler(
+    async (req: Request, res: Response, _next: NextFunction) => {
+      const refreshToken = req.cookies[COOKIE_CONFIG.REFRESH_TOKEN.name];
+      if (!refreshToken) {
+        throw new UnauthorizedException("Refresh token not found");
+      }
+
+      const result = await this.authService.refreshAccessToken(refreshToken, {
+        requiredRole: ROLES.ADMIN,
+      });
 
       ApiResponse.success(res, result);
     },

@@ -1,25 +1,31 @@
 // file: src/seeders/admin.seeder.ts
 
-import { ROLES } from "@/constants/app.constants";
+import { ROLES, SYSTEM_DEFAULT_ADMIN } from "@/constants/app.constants";
+import { env } from "@/env";
 import { logger } from "@/middlewares/pino-logger";
 import { User } from "@/modules/user/user.model";
 import { hashPassword } from "@/utils/password.utils";
 import { ReferralUtil } from "@/utils/referral.utils";
 
-export class AdminSeeder {
-  private static readonly DEFAULT_ADMIN = {
-    email: "admin@beforelisted.com",
-    password: "Admin@12345",
-    fullName: "Tuval Mor",
-    phoneNumber: "+1646-342-1757",
-    role: ROLES.ADMIN,
-  };
+/** Minimum number of non-whitespace characters for ADMIN_BOOTSTRAP_PASSWORD. */
+export const ADMIN_BOOTSTRAP_PASSWORD_MIN_LENGTH = 16;
 
+/**
+ * Ensures the system administrator account exists without shipping or logging
+ * credentials.
+ *
+ * - An existing administrator is never modified, apart from the historical
+ *   referral-code backfill. Its password is never read, replaced or logged.
+ * - A missing administrator is created only from an explicitly configured,
+ *   one-time ADMIN_BOOTSTRAP_PASSWORD. Without it, nothing is created.
+ * - A weak bootstrap password fails startup instead of creating a weak account.
+ */
+export class AdminSeeder {
   static async run(): Promise<void> {
     try {
       logger.info("Starting admin seeder...");
       const existingAdmin = await User.findOne({
-        email: this.DEFAULT_ADMIN.email,
+        email: SYSTEM_DEFAULT_ADMIN.email,
         role: ROLES.ADMIN,
       });
 
@@ -38,21 +44,45 @@ export class AdminSeeder {
           );
         }
 
+        if (env.ADMIN_BOOTSTRAP_PASSWORD) {
+          logger.warn(
+            "ADMIN_BOOTSTRAP_PASSWORD is set but the administrator already exists; it was ignored. Remove it from the environment.",
+          );
+        }
+
         return;
       }
 
-      // Hash password
-      const hashedPassword = await hashPassword(this.DEFAULT_ADMIN.password);
+      const bootstrapPassword = env.ADMIN_BOOTSTRAP_PASSWORD;
+      if (!bootstrapPassword) {
+        logger.warn(
+          "No administrator account exists and ADMIN_BOOTSTRAP_PASSWORD is not configured; no administrator was created.",
+        );
+        return;
+      }
 
-      // Generate referral code
+      if (bootstrapPassword.trim().length < ADMIN_BOOTSTRAP_PASSWORD_MIN_LENGTH) {
+        throw new Error(
+          `ADMIN_BOOTSTRAP_PASSWORD must contain at least ${ADMIN_BOOTSTRAP_PASSWORD_MIN_LENGTH} non-whitespace characters`,
+        );
+      }
+
+      const conflictingUser = await User.findOne({
+        email: SYSTEM_DEFAULT_ADMIN.email,
+      });
+      if (conflictingUser) {
+        logger.warn(
+          { role: conflictingUser.role },
+          "The system administrator email belongs to a non-admin account; no administrator was created.",
+        );
+        return;
+      }
+
       const referralCode = ReferralUtil.generateReferralCode(ROLES.ADMIN);
-
-      // Create admin user
       const adminUser = new User({
-        email: this.DEFAULT_ADMIN.email,
-        password: hashedPassword,
-        fullName: this.DEFAULT_ADMIN.fullName,
-        phoneNumber: this.DEFAULT_ADMIN.phoneNumber,
+        email: SYSTEM_DEFAULT_ADMIN.email,
+        password: await hashPassword(bootstrapPassword),
+        fullName: SYSTEM_DEFAULT_ADMIN.fullName,
         role: ROLES.ADMIN,
         referralCode,
         emailVerified: true,
@@ -65,53 +95,18 @@ export class AdminSeeder {
 
       logger.info(
         {
-          email: this.DEFAULT_ADMIN.email,
+          userId: adminUser._id?.toString(),
           role: ROLES.ADMIN,
           referralCode,
-          referralLink: adminUser.referralLink, // Virtual field
         },
-        "✅ Admin user created successfully",
-      );
-
-      logger.warn(
-        {
-          email: this.DEFAULT_ADMIN.email,
-          password: this.DEFAULT_ADMIN.password,
-          referralLink: adminUser.referralLink,
-        },
-        "⚠️  IMPORTANT: Change admin password and save referral link!",
+        "Administrator created from ADMIN_BOOTSTRAP_PASSWORD. Sign in, change the password, then remove ADMIN_BOOTSTRAP_PASSWORD.",
       );
     }
     catch (error) {
-      logger.error(error, "Error running admin seeder");
-      throw error;
-    }
-  }
-
-  /**
-   * Reset admin password to default (use with caution!)
-   */
-  static async resetAdminPassword(): Promise<void> {
-    try {
-      const hashedPassword = await hashPassword(this.DEFAULT_ADMIN.password);
-
-      const admin = await User.findOneAndUpdate(
-        { email: this.DEFAULT_ADMIN.email, role: ROLES.ADMIN },
-        {
-          password: hashedPassword,
-          mustChangePassword: true, // Force password change
-        },
-        { new: true },
+      logger.error(
+        { message: error instanceof Error ? error.message : "Unknown error" },
+        "Error running admin seeder",
       );
-
-      if (!admin) {
-        throw new Error("Admin user not found");
-      }
-
-      logger.warn("Admin password reset to default. Change it immediately!");
-    }
-    catch (error) {
-      logger.error(error, "Error resetting admin password");
       throw error;
     }
   }

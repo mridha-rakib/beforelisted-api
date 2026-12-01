@@ -3,6 +3,7 @@
 import type { Request, Response } from "express";
 
 import { asyncHandler } from "@/middlewares/async-handler.middleware";
+import { BadRequestException } from "@/utils/app-error.utils";
 import { ApiResponse } from "@/utils/response.utils";
 import { zParse } from "@/utils/validators.utils";
 
@@ -54,6 +55,19 @@ export class MovingDiscountController {
   // ============================================
   // CATEGORIES
   // ============================================
+
+  uploadCategoryIcon = asyncHandler(async (req: Request, res: Response) => {
+    const validated = await zParse(idParamSchema, req);
+    if (!req.file) 
+      throw new BadRequestException("Please select an icon image");
+    const category = await this.service.uploadCategoryIcon(
+      validated.params.id, 
+      req.user!.userId, 
+      req.file.buffer, 
+      req.file.mimetype,
+    );
+    ApiResponse.success(res, category, "Category icon updated successfully");
+  });
 
   getAllCategoriesForAdmin = asyncHandler(async (_req: Request, res: Response) => {
     const categories = await this.service.getAllCategoriesForAdmin();

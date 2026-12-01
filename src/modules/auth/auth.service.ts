@@ -8,10 +8,14 @@ import {
 } from "@/constants/app.constants";
 import { env } from "@/env";
 import { logger } from "@/middlewares/pino-logger";
-import { emailSiteUrl } from "@/services/email-branding";
+import { AgentProfile } from "@/modules/agent/agent.model";
+import { User } from "@/modules/user/user.model";
+import { crmRegistrationEventId, CrmRegistrationOutbox, CrmRegistrationOutboxRepository } from "@/services/crm-registration-outbox.service";
+import { emailSiteUrl, siteOrigin } from "@/services/email-branding";
 import { EmailService } from "@/services/email.service";
 import {
   BadRequestException,
+  ForbiddenException,
   NotFoundException,
   UnauthorizedException,
 } from "@/utils/app-error.utils";
@@ -78,6 +82,7 @@ export class AuthService {
   async login(
     payload: LoginPayload,
     context?: { ipAddress?: string | null },
+    options?: { requiredRole?: string },
   ): Promise<AuthServiceResponse> {
     await this.blockedEmailService.assertEmailNotBlocked(payload.email, {
       action: "login",
@@ -91,6 +96,23 @@ export class AuthService {
 
     if (!user) {
       throw new UnauthorizedException(MESSAGES.AUTH.INVALID_CREDENTIALS);
+    }
+
+    let passwordVerified = false;
+    if (options?.requiredRole) {
+      // Role-restricted sign-in (the Admin portal). Credentials are checked
+      // first so invalid credentials stay a 401 and never reveal the role;
+      // valid credentials for another role are refused with 403 before any
+      // token is generated or session cookie is set.
+      passwordVerified = Boolean(
+        user.password && await comparePassword(payload.password, user.password),
+      );
+      if (!passwordVerified) {
+        throw new UnauthorizedException(MESSAGES.AUTH.INVALID_CREDENTIALS);
+      }
+      if (user.role !== options.requiredRole) {
+        throw new ForbiddenException(MESSAGES.AUTH.ADMIN_ACCESS_REQUIRED);
+      }
     }
 
     if (user.accountStatus === "inactive") {
@@ -114,17 +136,19 @@ export class AuthService {
     }
 
     // Verify password
-    if (!user.password) {
-      throw new UnauthorizedException(MESSAGES.AUTH.INVALID_CREDENTIALS);
-    }
+    if (!passwordVerified) {
+      if (!user.password) {
+        throw new UnauthorizedException(MESSAGES.AUTH.INVALID_CREDENTIALS);
+      }
 
-    const isPasswordValid = await comparePassword(
-      payload.password,
-      user.password,
-    );
+      const isPasswordValid = await comparePassword(
+        payload.password,
+        user.password,
+      );
 
-    if (!isPasswordValid) {
-      throw new UnauthorizedException(MESSAGES.AUTH.INVALID_CREDENTIALS);
+      if (!isPasswordValid) {
+        throw new UnauthorizedException(MESSAGES.AUTH.INVALID_CREDENTIALS);
+      }
     }
 
     let referralInfo: ReferralInfo | undefined;
@@ -355,6 +379,19 @@ export class AuthService {
     const result = await this.emailVerificationService.verifyOTP({
       email: payload.email,
       code: payload.code,
+    }, async (otp, session) => {
+      const user = await User.findByIdAndUpdate(otp.userId, { $set: { emailVerified: true, accountStatus: "active" }, $unset: { emailVerificationToken: "", emailVerificationExpiresAt: "" } }, { new: true, session });
+      if (!user)
+        throw new NotFoundException(MESSAGES.USER.USER_NOT_FOUND);
+      if (user.role !== ROLES.RENTER)
+        return;
+      const event = await CrmRegistrationOutbox.findById(crmRegistrationEventId(user._id.toString())).session(session).lean();
+      if (!event || event.state !== "waiting_verification")
+        return;
+      const profile = await AgentProfile.findOne({ userId: event.agentUserId }).session(session).lean();
+      const recipient = profile?.secondaryEmailIsCrm && profile.secondaryEmail?.trim() ? profile.secondaryEmail.trim() : null;
+      if (!await new CrmRegistrationOutboxRepository().resolveEligibility(user._id.toString(), recipient, session))
+        throw new Error("CRM eligibility transition failed");
     });
 
     const user = await this.userService.getUserByEmail(payload.email);
@@ -363,7 +400,9 @@ export class AuthService {
     }
 
     const updatedUser
-      = (await this.userService.markEmailAsVerified(result.userId)) || user;
+      = String(result.userType).toLowerCase() === "renter" && user.emailVerified
+        ? user
+        : (await this.userService.markEmailAsVerified(result.userId)) || user;
     const userResponse = this.userService.toUserResponse(updatedUser);
     let agentTitle: string | null = null;
     let agentActivationLink: string | null = null;
@@ -481,6 +520,12 @@ export class AuthService {
               : null);
 
         if (referredAgentId) {
+          try {
+            await this.emailService.dispatchCrmOutbox(user._id.toString());
+          }
+          catch {
+            logger.warn({ userId: user._id, code: "CRM_DISPATCH_DEFERRED" }, "CRM delivery requires outbox review; continuing verified-registration welcome preparation");
+          }
           const agentRepository = new AgentProfileRepository();
           const agentProfile
             = await agentRepository.findByUserId(referredAgentId);
@@ -522,6 +567,7 @@ export class AuthService {
           await this.emailService.sendRenterRegistrationVerifiedAdminNotification(
             {
               to: adminEmail,
+              secondaryEventId: `renter-registration-verified:${user._id.toString()}`,
               renterName:
                 user.fullName || `${renterFirstName} ${renterLastName}`.trim(),
               renterPhone: user.phoneNumber || "N/A",
@@ -774,7 +820,10 @@ export class AuthService {
    */
   async refreshAccessToken(
     refreshToken: string,
+    options?: { requiredRole?: string },
   ): Promise<{ accessToken: string }> {
+    let accessToken: string;
+    let role: string;
     try {
       const payload = AuthUtil.verifyRefreshToken(refreshToken);
 
@@ -798,19 +847,28 @@ export class AuthService {
         }
       }
 
-      const accessToken = AuthUtil.generateAccessToken({
+      role = user.role;
+      accessToken = AuthUtil.generateAccessToken({
         userId: user._id.toString(),
         email: user.email,
         role: user.role,
         accountStatus: user.accountStatus,
         emailVerified: user.emailVerified,
       });
-
-      return { accessToken };
     }
     catch {
       throw new UnauthorizedException(MESSAGES.AUTH.REFRESH_TOKEN_INVALID);
     }
+
+    // The refresh cookie is shared by every BeforeListed frontend on the API
+    // host, so a renter or agent session must not be upgraded into an Admin
+    // portal session. No token is issued, and the cookie is left untouched so
+    // the user's own portal session keeps working.
+    if (options?.requiredRole && role !== options.requiredRole) {
+      throw new ForbiddenException(MESSAGES.AUTH.ADMIN_ACCESS_REQUIRED);
+    }
+
+    return { accessToken };
   }
 
   /**
@@ -1030,7 +1088,7 @@ export class AuthService {
     referralLink: string | null;
     loginLink: string | null;
   }> {
-    const baseUrl = emailSiteUrl();
+    const baseUrl = siteOrigin();
     const buildReferralLink = (referralCode: string | null) =>
       referralCode
         ? `${baseUrl}/signup/renter?ref=${encodeURIComponent(referralCode)}`
@@ -1105,6 +1163,8 @@ export class AuthService {
           : (agent.userId?.toString() ?? ""),
       licenseNumber: agent.licenseNumber,
       brokerageName: agent.brokerageName,
+      secondaryEmail: agent.secondaryEmail,
+      secondaryEmailIsCrm: Boolean(agent.secondaryEmail && agent.secondaryEmailIsCrm),
       title: agent.title,
       isActive: agent.isActive,
       activeAt: agent.activeAt,

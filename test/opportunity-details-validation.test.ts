@@ -3,11 +3,11 @@ import { describe, expect, it } from "vitest";
 import {
   agentMatchRequestSchema,
   requestAccessSchema,
-} from "../src/modules/pre-market/pre-market.schema";
+} from "../src/modules/pre-market/pre-market.schema.js";
 import {
   hasRiskyOpportunityDetailsWording,
   OPPORTUNITY_DETAILS_RISKY_WORDING_MESSAGE,
-} from "../src/utils/opportunity-details.utils";
+} from "../src/utils/opportunity-details.utils.js";
 
 const validObjectId = "507f1f77bcf86cd799439011";
 

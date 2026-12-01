@@ -148,6 +148,8 @@ export const MESSAGES = {
       "Maximum OTP attempts exceeded. Please request a new one.",
     LOGOUT_SUCCESS: "Logged out successfully.",
     REFRESH_TOKEN_INVALID: "Invalid or expired refresh token.",
+    ADMIN_ACCESS_REQUIRED:
+      "Access denied. This sign-in is for BeforeListed administrators only.",
     VERIFICATION_CODE_SENT: "Verification code sent to your email.",
     EMAIL_ALREADY_VERIFIED: "Email is already verified.",
   },
