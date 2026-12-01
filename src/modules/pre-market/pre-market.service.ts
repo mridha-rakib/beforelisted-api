@@ -1,7 +1,7 @@
 import type { ClientSession } from "mongoose";
 
 import { Types } from "mongoose";
-import { randomInt, randomUUID } from "node:crypto";
+import { randomInt } from "node:crypto";
 
 import type { NotificationType } from "@/modules/notification/notification.interface";
 import type { IMatchCompatibilitySummary } from "@/services/email-notification.types";
@@ -65,7 +65,6 @@ import { GrantAccessAuditRepository } from "../grant-access/grant-access-audit.r
 import { GrantAccessRepository } from "../grant-access/grant-access.repository.js";
 import { RenterRepository } from "../renter/renter.repository.js";
 import { UserRepository } from "../user/user.repository.js";
-import { AllMarketShareModel } from "./all-market-share.model.js";
 import { AgentAccessPresentation } from "./pre-market-access-presentation.js";
 import {
   buildAdminReferralInfo,
@@ -3447,7 +3446,6 @@ export class PreMarketService {
     agentId: string,
     requestId: string,
     visibility: "PRIVATE" | "SHARED",
-    share?: { eventId?: string; notes?: string },
   ): Promise<IPreMarketRequest> {
     const request = await this.getRequestById(requestId);
 
@@ -3487,38 +3485,6 @@ export class PreMarketService {
     const currentVisibility
       = (request as unknown as { visibility?: "PRIVATE" | "SHARED" })
         .visibility ?? "PRIVATE";
-    if (share?.notes !== undefined && (visibility !== "SHARED" || request.scope !== "All Market")) {
-      throw new BadRequestException("Notes are only accepted for an All Market share");
-    }
-    if (share?.notes && share.notes.length > 350) {
-      throw new BadRequestException("Notes must not exceed 350 characters");
-    }
-    if (visibility === "SHARED" && request.scope === "All Market") {
-      if (!share?.eventId) 
-        throw new BadRequestException("A share event ID is required for All Market sharing");
-      const notes = share.notes ?? "";
-      const prior = await this.preMarketRepository.getAllMarketShareHistory(requestId);
-      const existing = prior?.allMarketShareHistory?.find(item => item.eventId === share.eventId);
-      if (existing) {
-        if (String(existing.agentId) !== agentId || existing.notes !== notes || currentVisibility !== "SHARED") {
-          throw new ConflictException("Share event cannot be reused");
-        }
-        return request;
-      }
-      if (currentVisibility !== "PRIVATE") 
-        throw new ConflictException("Request is already shared");
-      const updated = await this.preMarketRepository.recordAllMarketShare(requestId, agentId, share.eventId, notes);
-      if (!updated) {
-        const latest = await this.preMarketRepository.getAllMarketShareHistory(requestId);
-        const duplicate = latest?.allMarketShareHistory?.find(item => item.eventId === share.eventId);
-        if (duplicate && String(duplicate.agentId) === agentId && duplicate.notes === notes && latest?.visibility === "SHARED") {
-          return this.getRequestById(requestId);
-        }
-        throw new ConflictException("Request changed while sharing; refresh and try again");
-      }
-      void this.dispatchAllMarketShareNotification(updated, registeredAgentId, share.eventId, notes);
-      return updated;
-    }
     const shouldSendSharedVisibilityNotification
       = currentVisibility === "PRIVATE"
         && nextVisibility === "SHARED"
@@ -3561,38 +3527,6 @@ export class PreMarketService {
     }
 
     return updated;
-  }
-
-  async getAllMarketShareHistory(requestId: string) {
-    if (!Types.ObjectId.isValid(requestId)) 
-      throw new BadRequestException("Invalid request ID");
-    const request = await this.preMarketRepository.getAllMarketShareHistory(requestId);
-    if (!request) 
-      throw new NotFoundException("Pre-market request not found");
-    return (request.allMarketShareHistory ?? []).map(item => ({
-      eventId: item.eventId, 
-      requestId, 
-      registeredAgentId: String(item.agentId),
-      sharedAt: item.sharedAt, 
-      notes: item.notes, 
-      origin: item.origin ?? "legacy_unknown", 
-      notificationStatus: item.notificationStatus,
-    }));
-  }
-
-  private async dispatchAllMarketShareNotification(request: IPreMarketRequest, agentId: string, eventId: string, notes: string) {
-    const requestId = request._id.toString();
-    try {
-      const claim = await this.preMarketRepository.setAllMarketShareNotificationStatus(requestId, eventId, "pending", "sending");
-      if (!claim.modifiedCount) 
-        return;
-      const outcome = await this.notifyNonRegisteredAgentsAboutSharedRequest(request, agentId, notes);
-      await this.preMarketRepository.setAllMarketShareNotificationStatus(requestId, eventId, "sending", outcome);
-    }
-    catch {
-      logger.error({ requestId, eventId }, "All Market share notification outcome requires review");
-      await this.preMarketRepository.setAllMarketShareNotificationStatus(requestId, eventId, "sending", "unconfirmed").catch(() => undefined);
-    }
   }
 
   /**
@@ -4105,11 +4039,6 @@ export class PreMarketService {
       } as any, session);
       if (!updated) {
         throw new NotFoundException("Pre-market request not found");
-      }
-      if (canShare && (request.visibility !== "SHARED" || request.scope !== "All Market")) {
-        // Unmatching has always restored shared visibility automatically.
-        // Record that transition with empty notes without inventing an email.
-        await AllMarketShareModel.create([{ requestId, agentId, eventId: randomUUID(), sharedAt: timestamp, notes: "", origin: "system_unmatch", notificationStatus: "not_dispatched" }], { session });
       }
       return { request, unmatchedAgentIds };
     });
@@ -4796,9 +4725,8 @@ export class PreMarketService {
   private async notifyNonRegisteredAgentsAboutSharedRequest(
     request: IPreMarketRequest,
     registeredAgentId: string,
-    notes?: string,
   ): Promise<"dispatch_returned_success" | "unconfirmed" | "suppressed" | "no_recipients"> {
-    return dispatchSharedRequestNotification(request, registeredAgentId, notes, {
+    return dispatchSharedRequestNotification(request, registeredAgentId, {
       getRecipients: (agentId, requestId) => this.getNonRegisteredAgentRecipientsForSharedRequestNotification(agentId, requestId),
       findRenter: userId => this.renterRepository.findRenterWithReferrer(userId),
       currency: value => this.formatCurrencyUSD(value),

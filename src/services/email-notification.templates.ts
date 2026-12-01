@@ -2566,7 +2566,6 @@ export function nonRegisteredAgentSharedRequestNotificationTemplate(
   submittedAt: string,
   logoUrl?: string,
   brandColor: string = "#1890FF",
-  agentNotes?: string,
 ): string {
   return nonRegisteredAgentRequestSubmissionNotificationTemplate(
     agentName,
@@ -2585,7 +2584,6 @@ export function nonRegisteredAgentSharedRequestNotificationTemplate(
     submittedAt,
     logoUrl,
     brandColor,
-    agentNotes,
   );
 }
 
@@ -2606,7 +2604,6 @@ export function nonRegisteredAgentRequestSubmissionNotificationTemplate(
   submittedAt: string,
   logoUrl?: string,
   brandColor: string = "#1890FF",
-  agentNotes?: string,
 ): string {
   const currentYear = new Date().getFullYear();
   const dashboardLink = emailSiteUrl("/agent/dashboard");
@@ -2739,7 +2736,6 @@ export function nonRegisteredAgentRequestSubmissionNotificationTemplate(
             <div class="details">
                 <p><strong>${safeRenterFirstName} Request details:</strong></p>
                 <p><strong>Request ID:</strong><br>${safeRequestId}</p>
-                ${agentNotes?.trim() ? `<p><strong>Agent Notes About the Renter</strong><br>${escapeHtml(agentNotes).replace(/\r\n|\r|\n/g, "<br>")}</p>` : ""}
                 <p><strong>Market Scope:</strong><br>${safeMarketScope}</p>
                 <p><strong>Budget:</strong><br>${safeMinPrice} - ${safeMaxPrice}</p>
                 <p><strong>Move Date:</strong><br>${safeEarliestDate} - ${safeLatestDate}</p>

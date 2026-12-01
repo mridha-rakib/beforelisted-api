@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it, vi } from "vitest";
 
-import { AllMarketShareModel } from "../src/modules/pre-market/all-market-share.model.js";
 import { PreMarketService } from "../src/modules/pre-market/pre-market.service.js";
 import { TransactionHelper } from "../src/utils/transaction.utils.js";
 
@@ -9,7 +8,6 @@ const clone = <T>(value: T): T => structuredClone(value);
 
 function fixture(kind: "renter" | "owner" | "mixed" = "renter") {
   // This is a mocked transaction unit test; the replica-set suites verify persistence.
-  vi.spyOn(AllMarketShareModel, "create").mockResolvedValue([] as never);
   let request: any = {
     _id: "request-1", 
     renterId: "renter-1", 
