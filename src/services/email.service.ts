@@ -952,7 +952,6 @@ export class EmailService {
         payload.submittedAt,
         this.config.logoUrl,
         this.config.brandColor,
-        payload.agentNotes,
       );
 
       const emailOptions: IEmailOptions = {

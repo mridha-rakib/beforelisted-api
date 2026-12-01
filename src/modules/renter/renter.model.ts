@@ -8,7 +8,6 @@ import { BaseSchemaUtil } from "@/utils/base-schema.utils";
 
 export type IRenterModel = {
   userId: Types.ObjectId;
-  shareAuthorizationVersion?: number;
 
   email: string;
   fullName: string;
@@ -48,7 +47,6 @@ export type IRenterModel = {
 
 const renterSchema = BaseSchemaUtil.createSchema<IRenterModel>({
   // Transaction write fence; ownership remains referredByAgentId.
-  shareAuthorizationVersion: { type: Number, default: 0, select: false },
   userId: {
     type: Schema.Types.ObjectId,
     ref: "User",

@@ -428,11 +428,11 @@ export const updateRequestVisibilitySchema = z.object({
   params: z.object({
     requestId: z.string().min(24, "Invalid request ID"),
   }),
+  // Strict: All Market agent notes (removed from this release) and any other
+  // unexpected fields are rejected rather than silently accepted.
   body: z.object({
     visibility: z.enum(["PRIVATE", "SHARED"]),
-    shareEventId: z.string().uuid().optional(),
-    notes: z.string().max(350).optional(),
-  }),
+  }).strict(),
 });
 
 export const toggleShareVisibilitySchema = z.object({

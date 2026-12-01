@@ -66,7 +66,6 @@ export type IRenterRequestUpdatedByAdminNotificationPayload = {
 };
 
 export type INonRegisteredAgentSharedRequestNotificationPayload = {
-  agentNotes?: string;
   to: string;
   agentName: string;
   renterFirstName: string;

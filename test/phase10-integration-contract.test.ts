@@ -5,8 +5,8 @@ import { htmlToPlainText } from "../src/services/email.transporter.js";
 import { resolveReferralDecision } from "../src/services/referral-powerform.js";
 
 describe("Phase 10 integrated contracts", () => {
-  it("accepts independent Direct Renters and All Market note contracts", () => {
-    const share = updateRequestVisibilitySchema.safeParse({ params: { requestId: "507f1f77bcf86cd799439011" }, body: { visibility: "SHARED", shareEventId: "775097a3-2149-40be-9be4-630fe339f02b", notes: "x".repeat(351) } });
+  it("accepts the Direct Renters contract and refuses All Market notes (removed from this release)", () => {
+    const share = updateRequestVisibilitySchema.safeParse({ params: { requestId: "507f1f77bcf86cd799439011" }, body: { visibility: "SHARED", notes: "Synthetic note" } });
     expect(share.success).toBe(false);
     expect(agentMatchSearchSchema.shape.body.shape.directRenters.safeParse(true).success).toBe(true);
   });
