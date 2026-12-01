@@ -17,7 +17,6 @@ export interface SharedNotificationDependencies {
 export async function dispatchSharedRequestNotification(
   request: IPreMarketRequest, 
   registeredAgentId: string, 
-  notes: string | undefined,
   dependencies: SharedNotificationDependencies,
 ): Promise<"dispatch_returned_success" | "unconfirmed" | "suppressed" | "no_recipients"> {
   const recipients
@@ -85,7 +84,6 @@ export async function dispatchSharedRequestNotification(
         features,
         preferencesByOrder,
         submittedAt,
-        agentNotes: notes,
       }),
     ),
   );

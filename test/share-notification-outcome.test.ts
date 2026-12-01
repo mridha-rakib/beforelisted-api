@@ -30,7 +30,7 @@ describe("All Market recipient outcome aggregation", () => {
         maxAttempts: 1,
       } as never);
     }
-    expect(await service.notifyNonRegisteredAgentsAboutSharedRequest({ _id: "synthetic-request", scope: "All Market" }, "synthetic-agent", "Synthetic notes")).toBe(expected);
+    expect(await service.notifyNonRegisteredAgentsAboutSharedRequest({ _id: "synthetic-request", scope: "All Market" }, "synthetic-agent")).toBe(expected);
     expect(send).toHaveBeenCalledTimes(outcomes.length);
   });
 });

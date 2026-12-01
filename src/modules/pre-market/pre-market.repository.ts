@@ -10,7 +10,6 @@ import { env } from "@/env";
 import { logger } from "@/middlewares/pino-logger";
 import { PaginationHelper } from "@/utils/pagination-helper";
 import { hasRequestMatch } from "@/utils/request-match-scope.utils";
-import { TransactionHelper } from "@/utils/transaction.utils";
 
 import type { BrokerFee } from "../grant-access/grant-access.model.js";
 import type { IPreMarketRequest } from "./pre-market.model.js";
@@ -18,8 +17,6 @@ import type { IPreMarketRequest } from "./pre-market.model.js";
 import { AgentProfile } from "../agent/agent.model.js";
 import { BaseRepository } from "../base/base.repository.js";
 import { GrantAccessRequestModel } from "../grant-access/grant-access.model.js";
-import { RenterModel } from "../renter/renter.model.js";
-import { AllMarketShareModel } from "./all-market-share.model.js";
 import {
 
   PreMarketRequestModel,
@@ -37,44 +34,6 @@ type AgentVisibleScope = "Upcoming" | "All Market" | "Upcoming (M)";
 export class PreMarketRepository extends BaseRepository<IPreMarketRequest> {
   constructor() {
     super(PreMarketRequestModel);
-  }
-
-  async getAllMarketShareHistory(id: string) {
-    const request = await this.model.findById(id).select("visibility").lean();
-    if (!request) 
-      return null;
-    const history = await AllMarketShareModel.find({ requestId: id }).sort({ sharedAt: -1 }).lean();
-    return { visibility: request.visibility, allMarketShareHistory: history };
-  }
-
-  async recordAllMarketShare(id: string, agentId: string, eventId: string, notes: string) {
-    return TransactionHelper.withTransaction(async (session) => {
-      const request = await this.model.findById(id).select("renterId").session(session).lean();
-      if (!request?.renterId) 
-        return null;
-      // Read/write the authoritative relationship in the same transaction.
-      // Concurrent reassignment/deletion of this renter conflicts with this fence.
-      const owner = await RenterModel.findOneAndUpdate(
-        { userId: request.renterId, referredByAgentId: agentId, isDeleted: false },
-        { $inc: { shareAuthorizationVersion: 1 } },
-        { session, new: true },
-      );
-      if (!owner) 
-        return null;
-      const updated = await this.model.findOneAndUpdate(
-        { "_id": id, "renterId": request.renterId, "visibility": "PRIVATE", "scope": "All Market", "shareConsent": true, "isActive": true, "isDeleted": false, "agentArchives.agentId": { $ne: new Types.ObjectId(agentId) }, "registrationDisclosureConfirmations": { $elemMatch: { agentId: new Types.ObjectId(agentId) } } },
-        { $set: { visibility: "SHARED" } },
-        { new: true, session },
-      );
-      if (!updated) 
-        return null;
-      await AllMarketShareModel.create([{ requestId: id, agentId, eventId, sharedAt: new Date(), notes, origin: "agent_confirmed", notificationStatus: "pending" }], { session });
-      return updated;
-    });
-  }
-
-  async setAllMarketShareNotificationStatus(id: string, eventId: string, from: string, to: string) {
-    return AllMarketShareModel.updateOne({ requestId: id, eventId, notificationStatus: from }, { $set: { notificationStatus: to } });
   }
 
   private resolveAgentVisibleScope(
