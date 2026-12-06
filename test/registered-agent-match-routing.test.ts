@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { GrantAccessService } from "../src/modules/grant-access/grant-access.service";
-import { PreMarketService } from "../src/modules/pre-market/pre-market.service";
-import { emailService } from "../src/services/email.service";
+import { GrantAccessService } from "../src/modules/grant-access/grant-access.service.js";
+import { PreMarketService } from "../src/modules/pre-market/pre-market.service.js";
+import { emailService } from "../src/services/email.service.js";
 
 vi.mock("../src/services/email.service", () => ({
   emailService: {
@@ -22,7 +22,10 @@ function fixture(populated = true) {
   const service = Object.create(PreMarketService.prototype) as any;
   Object.assign(service, {
     renterRepository: { findRenterWithReferrer: vi.fn().mockResolvedValue({
-      userId: "renter-1", fullName: "Jamie Renter", email: "jamie@example.invalid", registrationType: "agent_referral",
+      userId: "renter-1", 
+      fullName: "Jamie Renter", 
+      email: "jamie@example.invalid", 
+      registrationType: "agent_referral",
       referredByAgentId: populated ? agent : agentId,
     }) },
     userRepository: { findById: vi.fn(async id => id === agentId ? agent : otherAgent) },
@@ -44,8 +47,11 @@ describe("registered-agent match email routing", () => {
     });
     expect(emailService.sendRenterOpportunityFoundByRegisteredAgent).toHaveBeenCalledOnce();
     expect(emailService.sendRenterOpportunityFoundByRegisteredAgent).toHaveBeenCalledWith(expect.objectContaining({
-      requestScope: "All Market", to: "jamie@example.invalid", registeredAgentEmail: agent.email,
-      opportunityDetails: "Thursday tour", matchSummary: { compatibilityMisses: ["Elevator"], preferenceMatches: ["Light"] },
+      requestScope: "All Market", 
+      to: "jamie@example.invalid", 
+      registeredAgentEmail: agent.email,
+      opportunityDetails: "Thursday tour", 
+      matchSummary: { compatibilityMisses: ["Elevator"], preferenceMatches: ["Light"] },
     }));
     expect(emailService.sendRenterOpportunityFoundByOtherAgent).not.toHaveBeenCalled();
     expect(emailService.sendMatchReferralAcknowledgmentToMatchingAgent).not.toHaveBeenCalled();
@@ -64,7 +70,9 @@ describe("registered-agent match email routing", () => {
     const service = Object.create(GrantAccessService.prototype) as any;
     const grant = { _id: "grant-1", agentId, preMarketRequestId: request._id, representation_type: "renter_representation", status: "pending", brokerFee: "One Month Rent", opportunityDetails: "Thursday tour" };
     Object.assign(service, {
-      renterRepository: source.renterRepository, userRepository: source.userRepository, agentRepository: source.agentRepository,
+      renterRepository: source.renterRepository, 
+      userRepository: source.userRepository, 
+      agentRepository: source.agentRepository,
       preMarketRepository: { findById: vi.fn().mockResolvedValue(request), addAgentToViewedBy: vi.fn(), setAllMarketRequestPrivateAfterMatch: vi.fn() },
       grantAccessRepository: { findById: vi.fn().mockResolvedValue(grant), updateById: vi.fn().mockResolvedValue(grant) },
       preMarketService: { ensureRegisteredAgentCanMatchRequest: vi.fn(), isRegisteredAgentForRequest: vi.fn().mockResolvedValue(true) },

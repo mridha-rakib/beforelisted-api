@@ -11,6 +11,8 @@ import { requiredRouteParam } from "@/utils/request-param.utils";
 import { ApiResponse } from "@/utils/response.utils";
 import { zParse } from "@/utils/validators.utils";
 
+import { adminReactivateMarketing, adminUnsubscribeFromMarketing, unsubscribeFromMarketing } from "./marketing-unsubscribe.js";
+import { processMarketingSubscriptionChange, validMarketingWebhookAuth } from "./marketing-webhook.js";
 import {
   adminReferralRenterRegisterSchema,
   agentReferralRenterRegisterSchema,
@@ -32,6 +34,32 @@ export class RenterController {
   constructor() {
     this.service = new RenterService();
   }
+
+  unsubscribeMarketing = asyncHandler(async (req: Request, res: Response) => {
+    if (typeof req.body?.token !== "string" || req.body.token.length > 4096)
+      throw new BadRequestException("Invalid unsubscribe link");
+    await unsubscribeFromMarketing(req.body.token);
+    ApiResponse.success(res, null, "Unsubscribed from marketing emails");
+  });
+
+  marketingSubscriptionWebhook = asyncHandler(async (req: Request, res: Response) => {
+    if (!validMarketingWebhookAuth(req.headers.authorization)) {
+      res.sendStatus(401);
+      return;
+    }
+    await processMarketingSubscriptionChange(req.body);
+    res.sendStatus(200);
+  });
+
+  adminUnsubscribeMarketing = asyncHandler(async (req: Request, res: Response) => {
+    await adminUnsubscribeFromMarketing(requiredRouteParam(req.params.renterId, "renterId"));
+    ApiResponse.success(res, null, "Unsubscribed from marketing emails");
+  });
+
+  adminReactivateMarketing = asyncHandler(async (req: Request, res: Response) => {
+    await adminReactivateMarketing(requiredRouteParam(req.params.renterId, "renterId"));
+    ApiResponse.success(res, null, "Marketing emails activated");
+  });
 
   // ============================================
   // REGISTRATION ENDPOINTS

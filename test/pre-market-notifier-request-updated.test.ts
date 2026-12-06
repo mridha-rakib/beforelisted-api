@@ -1,6 +1,10 @@
 // @vitest-environment node
 // Use vi.hoisted so the mock factory can record sent emails and tests can
 // inspect / reset the recorder.
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { PreMarketNotifier } from "../src/modules/pre-market/pre-market-notifier.js";
+
 type StubEmailCall = {
   to: string;
   agentName: string;
@@ -46,10 +50,6 @@ vi.mock("@/env", async (importOriginal) => {
   };
 });
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
-import { PreMarketNotifier } from "../src/modules/pre-market/pre-market-notifier";
-
 const stubRequest = {
   _id: "req-1",
   requestId: "REQ-001",
@@ -84,11 +84,11 @@ const stubMatchedAgentB = {
   email: "matched-b@example.com",
 };
 
-const buildNotifier = (mocks: {
+function buildNotifier(mocks: {
   matchedAccessRecords: Array<{ agentId: any; status: string }>;
   usersById: Record<string, any>;
   renter?: any;
-}) => {
+}) {
   const notifier = new PreMarketNotifier();
   const notifierAny = notifier as any;
 
@@ -103,7 +103,7 @@ const buildNotifier = (mocks: {
   };
 
   return notifier;
-};
+}
 
 describe("PreMarketNotifier.notifyAgentsAboutUpdatedRequest", () => {
   beforeEach(() => {

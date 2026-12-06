@@ -1,7 +1,7 @@
 import mongoose from "mongoose";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { TransactionHelper } from "../src/utils/transaction.utils";
+import { TransactionHelper } from "../src/utils/transaction.utils.js";
 
 afterEach(() => vi.restoreAllMocks());
 

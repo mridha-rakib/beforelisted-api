@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { GrantAccessService } from "../src/modules/grant-access/grant-access.service";
+import { GrantAccessService } from "../src/modules/grant-access/grant-access.service.js";
 
 describe("GrantAccessService owner-representation requestAccess", () => {
   it("writes the match into ownerRepresentationMatches, does not call setAllMarketRequestPrivateAfterMatch, and triggers the registered-agent email #29", async () => {
@@ -14,7 +14,7 @@ describe("GrantAccessService owner-representation requestAccess", () => {
       shareConsent: true,
       status: "Available",
       isActive: true,
-      scope: "All Market",
+      scope: "Upcoming",
       registrationDisclosureConfirmations: [],
     };
 

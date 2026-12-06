@@ -1,10 +1,10 @@
-import assert from "node:assert/strict";
 import { Types } from "mongoose";
+import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { GrantAccessService } from "../src/modules/grant-access/grant-access.service";
-import { PreMarketService } from "../src/modules/pre-market/pre-market.service";
-import { REGISTRATION_ACKNOWLEDGMENT_REQUIRED_MESSAGE } from "../src/utils/registration-acknowledgment.utils";
+import { GrantAccessService } from "../src/modules/grant-access/grant-access.service.js";
+import { PreMarketService } from "../src/modules/pre-market/pre-market.service.js";
+import { REGISTRATION_ACKNOWLEDGMENT_REQUIRED_MESSAGE } from "../src/utils/registration-acknowledgment.utils.js";
 
 const agentId = "507f1f77bcf86cd799439101";
 const otherId = "507f1f77bcf86cd799439102";
@@ -13,7 +13,10 @@ const noop = async () => undefined;
 
 function fixture(confirmedBy?: string, pending = false) {
   const request: any = {
-    _id: requestId, renterId: "renter-1", scope: "All Market", isActive: true,
+    _id: requestId, 
+    renterId: "renter-1", 
+    scope: "All Market", 
+    isActive: true,
     registrationDisclosureConfirmations: confirmedBy ? [{ agentId: confirmedBy, confirmedAt: new Date() }] : [],
   };
   const grant: any = { _id: "grant-1", agentId, preMarketRequestId: requestId, status: "pending", opportunityDetailsHistory: [] };
@@ -23,18 +26,28 @@ function fixture(confirmedBy?: string, pending = false) {
     findByIdWithActivationStatus: async () => request,
     findById: async () => request,
     setAllMarketRequestPrivateAfterMatch: async () => { writes.push("visibility"); },
-    addOwnerRepresentationMatch: async () => { writes.push("owner"); return request; },
+    addOwnerRepresentationMatch: async () => {
+      writes.push("owner");
+      return request; 
+    },
     addAgentToViewedBy: async () => { writes.push("viewed"); },
   };
   const grants = {
     findByAgentAndRequest: async () => pending ? grant : null,
     findById: async () => grant,
-    create: async (payload: any) => { writes.push("create"); return { _id: "grant-1", ...payload }; },
-    updateById: async (_id: string, payload: any) => { writes.push("update"); return Object.assign(grant, payload); },
+    create: async (payload: any) => {
+      writes.push("create");
+      return { _id: "grant-1", ...payload }; 
+    },
+    updateById: async (_id: string, payload: any) => {
+      writes.push("update");
+      return Object.assign(grant, payload); 
+    },
   };
   const market: any = Object.create(PreMarketService.prototype);
   Object.assign(market, {
-    preMarketRepository: repository, grantAccessRepository: grants,
+    preMarketRepository: repository, 
+    grantAccessRepository: grants,
     renterRepository: { findRenterWithReferrer: async () => ({ referredByAgentId: { _id: agentId } }) },
     agentRepository: { findByUserId: async () => ({ hasGrantAccess: true }) },
     userRepository: { findById: async () => ({ _id: agentId, fullName: "Agent" }) },
@@ -47,8 +60,11 @@ function fixture(confirmedBy?: string, pending = false) {
   });
   const access: any = Object.create(GrantAccessService.prototype);
   Object.assign(access, {
-    preMarketRepository: repository, grantAccessRepository: grants, preMarketService: market,
-    userRepository: market.userRepository, agentRepository: market.agentRepository,
+    preMarketRepository: repository, 
+    grantAccessRepository: grants, 
+    preMarketService: market,
+    userRepository: market.userRepository, 
+    agentRepository: market.agentRepository,
     notifyAdminOfGrantRequest: async () => { notifications.push("admin"); },
     notifyRenterOpportunityForFreeMatch: async () => { notifications.push("renter"); },
     notificationService: { notifyAgentAboutGrantAccessApproved: noop },
@@ -63,6 +79,8 @@ describe("registration acknowledgment before matching", () => {
       for (const confirmedBy of [undefined, otherId]) {
         it(`blocks ${route} ${representation} when acknowledgment is ${confirmedBy ? "another agent's" : "missing"}`, async () => {
           const f = fixture(confirmedBy);
+          if (representation === "owner_representation") 
+            f.request.scope = "Upcoming";
           const match = route === "direct"
             ? f.market.matchRequestForAgent(agentId, requestId, representation, undefined, false, undefined, "One Month Rent")
             : f.access.requestAccess(agentId, requestId, representation, undefined, "One Month Rent");
@@ -73,7 +91,10 @@ describe("registration acknowledgment before matching", () => {
       }
       it(`allows ${route} ${representation} after the registered agent acknowledges`, async () => {
         const f = fixture(agentId);
-        if (route === "direct") await f.market.matchRequestForAgent(agentId, requestId, representation, undefined, false, undefined, "One Month Rent");
+        if (representation === "owner_representation") 
+          f.request.scope = "Upcoming";
+        if (route === "direct") 
+          await f.market.matchRequestForAgent(agentId, requestId, representation, undefined, false, undefined, "One Month Rent");
         else await f.access.requestAccess(agentId, requestId, representation, undefined, "One Month Rent");
         assert.ok(f.writes.length > 0);
       });

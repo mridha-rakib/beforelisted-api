@@ -1,9 +1,18 @@
-allowBuilds:
-  '@firebase/util': set this to true or false
-  '@scarf/scarf': set this to true or false
-  '@tree-sitter-grammars/tree-sitter-yaml': set this to true or false
-  core-js-pure: set this to true or false
-  esbuild: set this to true or false
-  protobufjs: set this to true or false
-  tree-sitter: set this to true or false
-  tree-sitter-json: set this to true or false
+packages:
+  - .
+
+# No dependency lifecycle build is approved by this source-only review.
+neverBuiltDependencies:
+  - '@firebase/util'
+  - '@scarf/scarf'
+  - '@tree-sitter-grammars/tree-sitter-yaml'
+  - core-js-pure
+  - esbuild
+  - protobufjs
+  - tree-sitter
+  - tree-sitter-json
+
+# Narrow security overrides mirrored from package.json npm overrides (Phase 10 Task 1).
+overrides:
+  'exceljs>uuid': 11.1.1
+  'swagger-jsdoc>glob': 14.0.6

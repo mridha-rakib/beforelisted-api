@@ -1,12 +1,11 @@
-// file: src/modules/pre-market/pre-market.service.ts
-
 import type { ClientSession } from "mongoose";
 
 import { Types } from "mongoose";
-import { randomBytes, randomInt } from "node:crypto";
+import { randomInt } from "node:crypto";
 
 import type { NotificationType } from "@/modules/notification/notification.interface";
 import type { IMatchCompatibilitySummary } from "@/services/email-notification.types";
+// file: src/modules/pre-market/pre-market.service.ts
 import type { PaginatedResponse, PaginationQuery } from "@/ts/pagination.types";
 
 import {
@@ -17,7 +16,7 @@ import {
 import { env } from "@/env";
 import { logger } from "@/middlewares/pino-logger";
 import { NotificationService } from "@/modules/notification/notification.service";
-import { emailSiteUrl } from "@/services/email-branding";
+import { emailSiteUrl, siteOrigin } from "@/services/email-branding";
 import { emailService } from "@/services/email.service";
 import { ExcelService } from "@/services/excel.service";
 import {
@@ -48,6 +47,7 @@ import { TransactionHelper } from "@/utils/transaction.utils";
 import type { IAgentProfile } from "../agent/agent.interface.js";
 import type { BrokerFee, IGrantAccessRequest } from "../grant-access/grant-access.model.js";
 import type { MatchApartmentInput } from "./pre-market-match-scoring.js";
+import type { SearchConfirmationDeps } from "./pre-market-search-confirmation.js";
 import type { IPreMarketRequest } from "./pre-market.model.js";
 import type {
   AdminAgentRequestSummary,
@@ -65,9 +65,31 @@ import { GrantAccessAuditRepository } from "../grant-access/grant-access-audit.r
 import { GrantAccessRepository } from "../grant-access/grant-access.repository.js";
 import { RenterRepository } from "../renter/renter.repository.js";
 import { UserRepository } from "../user/user.repository.js";
+import { AgentAccessPresentation } from "./pre-market-access-presentation.js";
+import {
+  buildAdminReferralInfo,
+  buildAdminRenterBaseInfo,
+  buildAgentReferralInfo,
+  buildAgentRequestDetail,
+  buildDefaultReferralInfo,
+  summarizeAgentRequests,
+  unknownAdminRenterInfo,
+} from "./pre-market-admin-presentation.js";
+import { matchRequestsSequentially } from "./pre-market-bulk-matching.js";
+import { RequestChangeFormatter } from "./pre-market-change-formatter.js";
 import { resolveRenterOpportunityEmailScope } from "./pre-market-email-scope.utils.js";
 import { scorePreMarketRequest } from "./pre-market-match-scoring.js";
+import { buildMatchedAgents, resolveMatchedAgent } from "./pre-market-matched-agent-resolver.js";
 import { preMarketNotifier, PreMarketNotifier } from "./pre-market-notifier.js";
+import { AgentRequestFilters } from "./pre-market-request-filters.js";
+import {
+  confirmSearchToken,
+  runSearchConfirmationSweep,
+  runUpcomingSearchExpansionReminderSweep,
+  sendUpcomingSearchExpansionEmail,
+  UPCOMING_SEARCH_EXPANSION_REMINDER_DELAY_MS,
+} from "./pre-market-search-confirmation.js";
+import { dispatchSharedRequestNotification } from "./pre-market-share-notification.js";
 import { PreMarketRepository } from "./pre-market.repository.js";
 
 type NormalAgentListingResponse = Record<string, any> & {
@@ -105,15 +127,6 @@ type AdminListEnrichmentContext = {
   referrerAgentProfileByUserId: Map<string, any>;
 };
 
-type AgentGrantAccessStatus
-  = | "Available"
-    | "requested"
-    | "approved"
-    | "pending"
-    | "paid"
-    | "free"
-    | "rejected";
-
 type AgentArchiveReason
   = | "registration_missing"
     | "disclosure_missing"
@@ -134,10 +147,6 @@ const ARCHIVE_REASON_LABELS: Record<AgentArchiveReason, string> = {
   client_placed: "Client Placed",
 };
 
-const SEARCH_CONFIRMATION_INTERVAL_MS = 14 * 24 * 60 * 60 * 1000;
-const SEARCH_CONFIRMATION_EXPIRY_MS = 3 * 24 * 60 * 60 * 1000;
-const UPCOMING_SEARCH_EXPANSION_REMINDER_DELAY_MS
-  = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_PRODUCTION_API_ORIGIN = "https://api.beforelisted.com";
 const MARKET_SCOPE_SWITCH_LOCKED_MESSAGE
   = "A rental specialist is already assigned. To switch to upcoming only, you can notify your registered agent, delete the request and start again, or contact support@beforelisted.com.";
@@ -152,6 +161,11 @@ const DEFAULT_REFERRAL_AGENT_BROKERAGE = SYSTEM_DEFAULT_AGENT.brokerageName;
 const DEFAULT_REFERRAL_AGENT_PHONE = SYSTEM_DEFAULT_AGENT.phoneNumber;
 
 export class PreMarketService {
+  private readonly accessPresentation = new AgentAccessPresentation();
+
+  private readonly requestChanges = new RequestChangeFormatter();
+  private readonly requestFilters = new AgentRequestFilters();
+
   private readonly preMarketRepository: PreMarketRepository;
   private readonly grantAccessRepository: GrantAccessRepository;
   private readonly grantAccessAuditRepository: GrantAccessAuditRepository;
@@ -268,190 +282,12 @@ export class PreMarketService {
     return resolved;
   }
 
-  private resolveGrantAccessStatus(
-    grantAccess: IGrantAccessRequest | null,
-    hasGrantAccess: boolean,
-  ): AgentGrantAccessStatus {
-    if (hasGrantAccess) {
-      return "free";
-    }
+  private buildAgentAccessSummary = this.accessPresentation.buildAgentAccessSummary.bind(this.accessPresentation);
+  private resolveAgentResponseStatus = this.accessPresentation.resolveAgentResponseStatus.bind(this.accessPresentation);
+  private hasAgentMatchedAccess = this.accessPresentation.hasAgentMatchedAccess.bind(this.accessPresentation);
+  private hasAgentMatchedStatus = this.accessPresentation.hasAgentMatchedStatus.bind(this.accessPresentation);
+  public resolveAgentVisibleScope = this.accessPresentation.resolveAgentVisibleScope.bind(this.accessPresentation);
 
-    if (!grantAccess) {
-      return "Available";
-    }
-
-    if (grantAccess.representation_type === "owner_representation") {
-      return "Available";
-    }
-
-    if (grantAccess.status === "free") {
-      return "free";
-    }
-
-    if (grantAccess.status === "rejected") {
-      return "rejected";
-    }
-
-    if (grantAccess.status === "paid") {
-      return "paid";
-    }
-
-    const chargeAmount
-      = grantAccess.payment?.amount
-        ?? grantAccess.adminDecision?.chargeAmount
-        ?? 0;
-    const isChargedDecision
-      = chargeAmount > 0 && grantAccess.adminDecision?.isFree !== true;
-
-    if (grantAccess.status === "approved") {
-      return isChargedDecision ? "approved" : "requested";
-    }
-
-    if (isChargedDecision) {
-      return "approved";
-    }
-
-    if (grantAccess.status === "pending") {
-      return "requested";
-    }
-
-    return grantAccess.status as AgentGrantAccessStatus;
-  }
-
-  private resolveAccessType(
-    grantAccess: IGrantAccessRequest | null,
-    hasGrantAccess: boolean,
-  ): "admin-granted" | "payment-based" | "none" {
-    if (hasGrantAccess) {
-      return "admin-granted";
-    }
-
-    if (grantAccess?.representation_type === "owner_representation") {
-      return "none";
-    }
-
-    if (grantAccess?.status === "free" || grantAccess?.status === "paid") {
-      return "payment-based";
-    }
-
-    return "none";
-  }
-
-  private buildAgentAccessSummary(
-    grantAccess: IGrantAccessRequest | null,
-    hasGrantAccess: boolean,
-  ) {
-    const grantAccessStatus = this.resolveGrantAccessStatus(
-      grantAccess,
-      hasGrantAccess,
-    );
-    const accessType = this.resolveAccessType(grantAccess, hasGrantAccess);
-    const chargeAmountValue
-      = grantAccess?.payment?.amount
-        ?? grantAccess?.adminDecision?.chargeAmount
-        ?? 0;
-    const hasCharge
-      = chargeAmountValue > 0 && grantAccess?.adminDecision?.isFree !== true;
-    const showPayment = ["approved", "free", "rejected", "paid"].includes(
-      grantAccessStatus,
-    );
-    let paymentInfo: {
-      amount: number;
-      currency: string;
-      status: string;
-    } | null = null;
-
-    if (showPayment && grantAccess) {
-      if (grantAccessStatus === "free") {
-        paymentInfo = {
-          amount: grantAccess.payment?.amount ?? 0,
-          currency: grantAccess.payment?.currency ?? "USD",
-          status: "free",
-        };
-      }
-      else if (grantAccessStatus === "rejected") {
-        paymentInfo = {
-          amount: grantAccess.payment?.amount ?? 0,
-          currency: grantAccess.payment?.currency ?? "USD",
-          status: "rejected",
-        };
-      }
-      else if (grantAccessStatus === "approved") {
-        paymentInfo = {
-          amount: chargeAmountValue,
-          currency: grantAccess.payment?.currency ?? "USD",
-          status: grantAccess.payment?.paymentStatus ?? "pending",
-        };
-      }
-      else if (grantAccessStatus === "paid") {
-        paymentInfo = {
-          amount: grantAccess.payment?.amount ?? chargeAmountValue,
-          currency: grantAccess.payment?.currency ?? "USD",
-          status: grantAccess.payment?.paymentStatus ?? "succeeded",
-        };
-      }
-    }
-    const chargeAmount = hasCharge ? chargeAmountValue : null;
-
-    return {
-      grantAccessStatus,
-      accessType,
-      canRequestAccess: grantAccessStatus === "Available",
-      canSeeRenterInfo: accessType !== "none",
-      grantAccessId: grantAccess?._id?.toString(),
-      representation_type: grantAccess?.representation_type,
-      representationSelectedAt: grantAccess?.representationSelectedAt,
-      // Expose the caller's immutable match snapshot for audit/UI consumers;
-      // never infer or overwrite it from the request's current scope.
-      scopeAtMatch: grantAccess?.scopeAtMatch ?? null,
-      matchedRenterUpdatedAt: grantAccess?.matchedRenterUpdatedAt ?? null,
-      chargeAmount,
-      payment: paymentInfo,
-      showPayment,
-    };
-  }
-
-  private resolveAgentResponseStatus(isMatched: boolean): "Open" | "Matched" {
-    return isMatched ? "Matched" : "Open";
-  }
-
-  private hasAgentMatchedAccess(
-    grantAccess: IGrantAccessRequest | null | undefined,
-  ): boolean {
-    return Boolean(
-      grantAccess
-      && grantAccess.representation_type !== "owner_representation"
-      && ["approved", "free", "paid"].includes(String(grantAccess.status)),
-    );
-  }
-
-  private hasAgentMatchedStatus(
-    grantAccess: IGrantAccessRequest | null | undefined,
-  ): boolean {
-    return Boolean(
-      grantAccess
-      && grantAccess.representation_type !== "owner_representation"
-      && ["pending", "approved", "free", "paid"].includes(
-        String(grantAccess.status),
-      ),
-    );
-  }
-
-  public resolveAgentVisibleScope(
-    scope: string | undefined,
-    shouldDisplayMatchedScope: boolean,
-  ): "Upcoming" | "All Market" | "Upcoming (M)" {
-    if (scope === "All Market" && shouldDisplayMatchedScope) {
-      return "Upcoming (M)";
-    }
-
-    return scope === "All Market" ? "All Market" : "Upcoming";
-  }
-
-  /**
-   * All Market displays Upcoming (M) when any agent has matched, regardless
-   * of representation or the scope at the time of the match.
-   */
   public async getScopePresentationForAgent(
     agentId: string,
     request: IPreMarketRequest,
@@ -519,44 +355,7 @@ export class PreMarketService {
     viewerAgentId: string | undefined,
     requestId: string,
     parentRequest?: IPreMarketRequest,
-  ): Promise<{ agentId: string; fullName: string } | null> {
-    const records
-      = await this.grantAccessRepository.findByPreMarketRequestId(requestId);
-
-    // Load parent request for the orphan-guard set.
-    const request = parentRequest ?? (await this.getRequestById(requestId));
-    if (!request)
-      return null;
-    const viewedAgentIds = new Set(
-      (request.viewedBy?.grantAccessAgents ?? []).map(id =>
-        id.toString(),
-      ),
-    );
-
-    const matchedRecord = records.find(
-      record =>
-        record.representation_type !== "owner_representation"
-        && (!viewerAgentId
-          || record.agentId.toString() !== viewerAgentId)
-        && (record.status === "free"
-          || record.status === "paid"
-          || record.status === "approved")
-        // Orphan guard: skip grants whose agent isn't in the parent's
-        // `viewedBy.grantAccessAgents` set.
-        && viewedAgentIds.has(record.agentId.toString()),
-    );
-    if (!matchedRecord)
-      return null;
-    const user = await this.userRepository.findById(
-      matchedRecord.agentId.toString(),
-    );
-    if (!user)
-      return null;
-    return {
-      agentId: matchedRecord.agentId.toString(),
-      fullName: user.fullName || user.email || "",
-    };
-  }
+  ): Promise<{ agentId: string; fullName: string } | null> { return resolveMatchedAgent(viewerAgentId, requestId, parentRequest, { grantAccessRepository: this.grantAccessRepository, userRepository: this.userRepository, getRequestById: id => this.getRequestById(id) }); }
 
   /**
    * Builds a Map<requestId, matchedAgent> for a batch of pre-market requests.
@@ -578,105 +377,7 @@ export class PreMarketService {
     requestIds: string[],
     excludedAgentId?: string,
     parentRequestsByRequestId?: Map<string, IPreMarketRequest>,
-  ): Promise<Map<string, { agentId: string; fullName: string } | null>> {
-    const matchedAgentByRequestId = new Map<
-      string,
-      { agentId: string; fullName: string } | null
-    >();
-    const normalizedRequestIds = Array.from(
-      new Set(requestIds.filter(Boolean)),
-    );
-
-    if (normalizedRequestIds.length === 0) {
-      return matchedAgentByRequestId;
-    }
-
-    const records
-      = await this.grantAccessRepository.findByPreMarketRequestIds(
-        normalizedRequestIds,
-      );
-
-    // Group records by requestId so we can walk them in iteration order
-    // (oldest-first) per request. The repository sorts globally ascending,
-    // so within each requestId group order is also oldest-first.
-    const recordsByRequestId = new Map<string, IGrantAccessRequest[]>();
-    for (const record of records) {
-      const requestId = record.preMarketRequestId?.toString();
-      if (!requestId)
-        continue;
-      const arr = recordsByRequestId.get(requestId) ?? [];
-      arr.push(record);
-      recordsByRequestId.set(requestId, arr);
-    }
-
-    const matchedRecordByRequestId = new Map<string, IGrantAccessRequest>();
-    for (const requestId of normalizedRequestIds) {
-      const requestRecords = recordsByRequestId.get(requestId) ?? [];
-      const parentRequest = parentRequestsByRequestId?.get(requestId);
-      const viewedAgentIds = parentRequest
-        ? new Set(
-            (parentRequest.viewedBy?.grantAccessAgents ?? []).map(id =>
-              id.toString(),
-            ),
-          )
-        : null;
-
-      for (const record of requestRecords) {
-        if (record.representation_type === "owner_representation")
-          continue;
-        if (
-          excludedAgentId && record.agentId?.toString() === excludedAgentId
-        ) {
-          continue;
-        }
-        if (!["free", "paid", "approved"].includes(String(record.status))) {
-          continue;
-        }
-        // Orphan guard (best-effort: skipped when parent request isn't provided)
-        if (
-          viewedAgentIds
-          && !viewedAgentIds.has(record.agentId.toString())
-        ) {
-          continue;
-        }
-
-        matchedRecordByRequestId.set(requestId, record);
-        break; // first qualifying record wins (oldest, since repo is ascending)
-      }
-    }
-
-    const matchedAgentIds = Array.from(
-      new Set(
-        Array.from(matchedRecordByRequestId.values())
-          .map(record => record.agentId?.toString())
-          .filter((agentId): agentId is string => Boolean(agentId)),
-      ),
-    );
-    const matchedAgentUsers = await this.userRepository.findByIds(
-      matchedAgentIds,
-      "fullName email",
-    );
-    const userById = new Map(
-      matchedAgentUsers.map((user: any) => [user._id?.toString(), user]),
-    );
-
-    for (const [requestId, record] of matchedRecordByRequestId.entries()) {
-      const agentId = record.agentId?.toString();
-      const user = agentId ? userById.get(agentId) : null;
-
-      matchedAgentByRequestId.set(
-        requestId,
-        user
-          ? {
-              agentId,
-              fullName: user.fullName || user.email || "",
-            }
-          : null,
-      );
-    }
-
-    return matchedAgentByRequestId;
-  }
+  ): Promise<Map<string, { agentId: string; fullName: string } | null>> { return buildMatchedAgents(requestIds, excludedAgentId, parentRequestsByRequestId, { grantAccessRepository: this.grantAccessRepository, userRepository: this.userRepository, getRequestById: id => this.getRequestById(id) }); }
 
   public async resolveRegisteredAgentForView(
     viewerAgentId: string | undefined,
@@ -1648,6 +1349,7 @@ export class PreMarketService {
         return {
           ...visibleRequest,
           scope: visibleScope,
+          persistedScope: request.scope,
           matchScope: scopePresentation.scope,
           matchedByAgent,
           registeredAgentForView,
@@ -1692,7 +1394,7 @@ export class PreMarketService {
   async searchApartmentMatchesForAgent(
     agentId: string,
     apartment: MatchApartmentInput,
-    query: { page: number; limit: number },
+    query: { page: number; limit: number; directRenters?: boolean },
   ): Promise<{
     data: any[];
     pagination: {
@@ -1721,8 +1423,20 @@ export class PreMarketService {
       cutoffFilter,
       archiveFilter,
     ]);
-    const requests
+    let requests
       = await this.preMarketRepository.findAllForMatchSearch(combinedFilters);
+    if (query.directRenters) {
+      const directRenters = await this.renterRepository.findRentersByAgent(agentId);
+      const directRenterIds = new Set(
+        directRenters
+          .map(renter => this.normalizeUserId(renter.userId))
+          .filter((id): id is string => Boolean(id)),
+      );
+      requests = requests.filter((request) => {
+        const renterId = this.normalizeUserId(request.renterId);
+        return Boolean(renterId && directRenterIds.has(renterId));
+      });
+    }
     setPerformanceMetric("matchSearch.totalCandidatesLoaded", requests.length);
     const requestIds = requests
       .map(request => request._id?.toString())
@@ -1944,6 +1658,7 @@ export class PreMarketService {
         return {
           ...visibleRequest,
           scope: visibleScope,
+          persistedScope: request.scope,
           matchScope: scopePresentation.scope,
           matchedByAgent,
           registeredAgentForView,
@@ -2206,6 +1921,10 @@ export class PreMarketService {
     // Verify ownership
     if (request.renterId.toString() !== renterId) {
       throw new BadRequestException("Cannot update others' requests");
+    }
+
+    if (payload.visibility === "SHARED" && (payload.scope ?? request.scope) === "All Market") {
+      throw new ForbiddenException("All Market sharing must be performed by the registered agent");
     }
 
     // Validate moving date if updating
@@ -2858,7 +2577,7 @@ export class PreMarketService {
     requestId: string,
     isRegisteredAgent: boolean,
   ): string {
-    const baseUrl = emailSiteUrl();
+    const baseUrl = siteOrigin();
     return isRegisteredAgent
       ? `${baseUrl}/agent/dashboard/${requestId}`
       : `${baseUrl}/agent/matches/${requestId}`;
@@ -2927,7 +2646,7 @@ export class PreMarketService {
       return env.PUBLIC_API_BASE_URL.replace(/\/+$/, "");
     }
 
-    const clientUrl = emailSiteUrl();
+    const clientUrl = siteOrigin();
 
     try {
       const clientHostname = new URL(clientUrl).hostname.toLowerCase();
@@ -3221,127 +2940,7 @@ export class PreMarketService {
     return registeredAgentId === agentId;
   }
 
-  private parseCsvQueryValue(value: unknown): string[] {
-    if (Array.isArray(value)) {
-      return value.flatMap(item => this.parseCsvQueryValue(item));
-    }
-
-    if (typeof value !== "string") {
-      return [];
-    }
-
-    return value
-      .split(",")
-      .map(item => item.trim())
-      .filter(Boolean);
-  }
-
-  private parseFilterDate(value: unknown, endOfDay = false): Date | null {
-    if (typeof value !== "string" || !value.trim()) {
-      return null;
-    }
-
-    const date = new Date(
-      `${value.trim()}T${endOfDay ? "23:59:59.999" : "00:00:00.000"}Z`,
-    );
-
-    return Number.isNaN(date.getTime()) ? null : date;
-  }
-
-  private buildAgentRequestFilter(query: PaginationQuery): Record<string, any> {
-    const filters: Array<Record<string, any>> = [];
-    const borough
-      = typeof query.borough === "string" ? query.borough.trim() : "";
-    const bedrooms = this.parseCsvQueryValue(query.bedrooms).filter(value =>
-      ["Studio", "1BR", "2BR", "3BR", "4BR+"].includes(value),
-    );
-    const bathrooms = this.parseCsvQueryValue(query.bathrooms).filter(value =>
-      ["1", "2", "3", "4+"].includes(value),
-    );
-    const rent = Number(query.rent);
-    const movingDateEarliest = this.parseFilterDate(query.movingDateEarliest);
-    const movingDateLatest = this.parseFilterDate(query.movingDateLatest, true);
-    const unitFeatureKeys = new Set([
-      "laundryInUnit",
-      "privateOutdoorSpace",
-      "dishwasher",
-    ]);
-    const buildingFeatureKeys = new Set([
-      "doorman",
-      "elevator",
-      "laundryInBuilding",
-    ]);
-    const petPolicyKeys = new Set(["catsAllowed", "dogsAllowed"]);
-    const guarantorKeys = new Set(["personalGuarantor", "thirdPartyGuarantor"]);
-    const availableFeatureAliases: Record<string, string[]> = {
-      lotsOfStorage: ["Lots of Storage"],
-      lotsOfLight: ["Lots of Light"],
-      gymInBuilding: ["Gym in Building"],
-      largeApartment: ["Large Apartment"],
-      openViews: ["Open Views"],
-      newRenovation: ["New Renovation", "New Ranovation"],
-      openKitchen: ["Open Kitchen"],
-      highCeilings: ["High Ceilings"],
-      ifWalkUpBelow3rdFloor: [
-        "If Walk-Up: Below 3rd Floor",
-        "If Walk-Up: Prefer Lower Floors",
-      ],
-      notGroundFloor: [
-        "Not Ground Floor",
-        "Avoid Ground Floor",
-        "Avoid the Ground Floor",
-      ],
-    };
-
-    if (borough) {
-      filters.push({ "locations.borough": borough });
-    }
-
-    if (bedrooms.length > 0) {
-      filters.push({ bedrooms: { $in: bedrooms } });
-    }
-
-    if (bathrooms.length > 0) {
-      filters.push({ bathrooms: { $in: bathrooms } });
-    }
-
-    if (Number.isFinite(rent) && rent >= 0) {
-      filters.push({ "priceRange.max": { $gte: rent } });
-    }
-
-    if (movingDateEarliest) {
-      filters.push({ "movingDateRange.latest": { $gte: movingDateEarliest } });
-    }
-
-    if (movingDateLatest) {
-      filters.push({ "movingDateRange.earliest": { $lte: movingDateLatest } });
-    }
-
-    this.parseCsvQueryValue(query.unitFeatures)
-      .filter(key => unitFeatureKeys.has(key))
-      .forEach(key => filters.push({ [`unitFeatures.${key}`]: true }));
-
-    this.parseCsvQueryValue(query.buildingFeatures)
-      .filter(key => buildingFeatureKeys.has(key))
-      .forEach(key => filters.push({ [`buildingFeatures.${key}`]: true }));
-
-    this.parseCsvQueryValue(query.petPolicy)
-      .filter(key => petPolicyKeys.has(key))
-      .forEach(key => filters.push({ [`petPolicy.${key}`]: true }));
-
-    this.parseCsvQueryValue(query.guarantorRequired)
-      .filter(key => guarantorKeys.has(key))
-      .forEach(key => filters.push({ [`guarantorRequired.${key}`]: true }));
-
-    this.parseCsvQueryValue(query.availableFeatures).forEach((key) => {
-      const aliases = availableFeatureAliases[key];
-      if (aliases?.length) {
-        filters.push({ preferences: { $in: aliases } });
-      }
-    });
-
-    return this.mergeFilters(filters);
-  }
+  private buildAgentRequestFilter = this.requestFilters.buildAgentRequestFilter.bind(this.requestFilters);
 
   private shouldFilterAllMarketReferrals(query: PaginationQuery): boolean {
     return (
@@ -3376,20 +2975,7 @@ export class PreMarketService {
     });
   }
 
-  private mergeFilters(
-    filters: Array<Record<string, any>>,
-  ): Record<string, any> {
-    const active = filters.filter(
-      filter => filter && Object.keys(filter).length > 0,
-    );
-    if (active.length === 0) {
-      return {};
-    }
-    if (active.length === 1) {
-      return active[0];
-    }
-    return { $and: active };
-  }
+  private mergeFilters = this.requestFilters.mergeFilters.bind(this.requestFilters);
 
   private buildAgentArchiveExclusionFilter(
     agentId: string,
@@ -3603,233 +3189,8 @@ export class PreMarketService {
     });
   }
 
-  private buildChangedFieldsSummary(
-    request: IPreMarketRequest,
-    payload: Record<string, unknown>,
-  ): { summary: string[]; newValues: string[] } {
-    const fieldLabels: Record<string, string> = {
-      movingDateRange: "Move Date",
-      priceRange: "Budget",
-      locations: "Location",
-      bedrooms: "Bedrooms",
-      bathrooms: "Bathrooms",
-      unitFeatures: "Unit features",
-      buildingFeatures: "Building features",
-      petPolicy: "Pet policy",
-      guarantorRequired: "Guarantor requirement",
-      preferences: "Preferences By Order",
-      description: "Description",
-      shareConsent: "Share Your Search",
-      scope: "Market Scope",
-      visibility: "Visibility",
-    };
-
-    const summary: string[] = [];
-    const newValues: string[] = [];
-
-    Object.keys(payload).forEach((key) => {
-      const originalValue = (request as unknown as Record<string, unknown>)[
-        key
-      ];
-      const nextValue = payload[key];
-      if (!this.areValuesEqual(originalValue, nextValue)) {
-        summary.push(fieldLabels[key] || this.humanizeFieldName(key));
-        newValues.push(this.formatChangedFieldValue(key, nextValue));
-      }
-    });
-
-    if (summary.length === 0) {
-      return {
-        summary: [],
-        newValues: [],
-      };
-    }
-
-    return { summary, newValues };
-  }
-
-  private formatChangedFieldValue(key: string, value: unknown): string {
-    if (value === null || value === undefined) {
-      return "Not specified";
-    }
-
-    if (key === "shareConsent") {
-      return value === true
-        ? "Yes — consent given to share with other NY real estate agents"
-        : "No";
-    }
-
-    if (key === "scope") {
-      if (value === "All Market") {
-        return "All Market — full publicly advertised rentals + BeforeListed";
-      }
-      if (value === "Upcoming") {
-        return "BeforeListed only — upcoming rentals not publicly advertised";
-      }
-      return this.formatSimpleValue(value);
-    }
-
-    if (key === "visibility") {
-      if (value === "SHARED") {
-        return "Shared with other agents";
-      }
-      if (value === "PRIVATE") {
-        return "Private";
-      }
-      return this.formatSimpleValue(value);
-    }
-
-    if (key === "priceRange" && this.isRecord(value)) {
-      const min = value.min;
-      const max = value.max;
-      if (typeof min === "number" && typeof max === "number") {
-        return `$${min} - $${max}`;
-      }
-    }
-
-    if (key === "movingDateRange" && this.isRecord(value)) {
-      const earliest = value.earliest;
-      const latest = value.latest;
-      if (earliest && latest) {
-        return `${this.formatDateValue(earliest)} - ${this.formatDateValue(latest)}`;
-      }
-    }
-
-    if (key === "locations" && Array.isArray(value)) {
-      const formattedLocations = value
-        .map((location) => {
-          if (!this.isRecord(location)) {
-            return this.formatSimpleValue(location);
-          }
-
-          const borough
-            = typeof location.borough === "string"
-              ? location.borough
-              : "Unknown borough";
-          const neighborhoods = Array.isArray(location.neighborhoods)
-            ? location.neighborhoods
-                .map(neighborhood => this.formatSimpleValue(neighborhood))
-                .filter(Boolean)
-            : [];
-
-          return neighborhoods.length > 0
-            ? `${borough} (${neighborhoods.join(", ")})`
-            : borough;
-        })
-        .filter(Boolean);
-
-      return formattedLocations.length > 0
-        ? formattedLocations.join("; ")
-        : "Not specified";
-    }
-
-    if (key === "preferences" && Array.isArray(value)) {
-      return this.formatSimpleValue(value.slice(0, 4));
-    }
-
-    return this.formatSimpleValue(value);
-  }
-
-  private formatSimpleValue(value: unknown): string {
-    if (value === null || value === undefined) {
-      return "Not specified";
-    }
-
-    if (value instanceof Date) {
-      return this.formatDateValue(value);
-    }
-
-    if (typeof value === "string") {
-      return value.trim() || "Not specified";
-    }
-
-    if (typeof value === "number") {
-      return String(value);
-    }
-
-    if (typeof value === "boolean") {
-      return value ? "Yes" : "No";
-    }
-
-    if (Array.isArray(value)) {
-      const normalized = value
-        .map(item => this.formatSimpleValue(item))
-        .filter(item => item !== "Not specified");
-      return normalized.length > 0 ? normalized.join(", ") : "Not specified";
-    }
-
-    if (this.isRecord(value)) {
-      const entries = Object.entries(value)
-        .map(([field, fieldValue]) => {
-          const formattedValue = this.formatSimpleValue(fieldValue);
-          if (formattedValue === "Not specified") {
-            return "";
-          }
-          return `${this.humanizeFieldName(field)}: ${formattedValue}`;
-        })
-        .filter(Boolean);
-
-      return entries.length > 0 ? entries.join(", ") : "Not specified";
-    }
-
-    return String(value);
-  }
-
-  private formatDateValue(value: unknown): string {
-    if (value instanceof Date) {
-      return value.toLocaleDateString("en-US");
-    }
-
-    if (typeof value === "string" || typeof value === "number") {
-      const parsed = new Date(value);
-      if (!Number.isNaN(parsed.getTime())) {
-        return parsed.toLocaleDateString("en-US");
-      }
-      return String(value);
-    }
-
-    return this.formatSimpleValue(value);
-  }
-
-  private isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-  }
-
-  private areValuesEqual(valueA: unknown, valueB: unknown): boolean {
-    return (
-      JSON.stringify(this.normalizeValue(valueA))
-      === JSON.stringify(this.normalizeValue(valueB))
-    );
-  }
-
-  private normalizeValue(value: unknown): unknown {
-    if (value instanceof Date) {
-      return value.toISOString();
-    }
-
-    if (Array.isArray(value)) {
-      return value.map(item => this.normalizeValue(item));
-    }
-
-    if (value && typeof value === "object") {
-      return Object.keys(value as Record<string, unknown>)
-        .sort()
-        .reduce<Record<string, unknown>>((accumulator, key) => {
-          accumulator[key] = this.normalizeValue(
-            (value as Record<string, unknown>)[key],
-          );
-          return accumulator;
-        }, {});
-    }
-
-    return value;
-  }
-
-  private humanizeFieldName(field: string): string {
-    return field
-      .replace(/([a-z])([A-Z])/g, "$1 $2")
-      .replace(/^./, match => match.toUpperCase());
-  }
+  private buildChangedFieldsSummary = this.requestChanges.buildChangedFieldsSummary.bind(this.requestChanges);
+  private formatDateValue = this.requestChanges.formatDateValue.bind(this.requestChanges);
 
   private formatEasternTime(value: Date): string {
     return value.toLocaleString("en-US", {
@@ -4869,125 +4230,7 @@ export class PreMarketService {
     confirmedAt: Date;
     renterFullName: string;
   }> {
-    const request
-      = await this.preMarketRepository.findByPendingSearchConfirmationToken(
-        token,
-      );
-
-    if (!request) {
-      const confirmedRequest
-        = await this.preMarketRepository.findByConfirmedSearchConfirmationToken(
-          token,
-        );
-
-      if (!confirmedRequest) {
-        throw new BadRequestException("This confirmation link is invalid.");
-      }
-
-      const confirmedSearchActivity = this.getSearchActivity(confirmedRequest);
-      if (!confirmedSearchActivity.lastConfirmedAt) {
-        throw new BadRequestException("This confirmation link is invalid.");
-      }
-
-      if (
-        confirmedRequest.isDeleted
-        || confirmedRequest.status === "deleted"
-        || confirmedRequest.isActive === false
-      ) {
-        throw new BadRequestException("This request is no longer active.");
-      }
-
-      if (
-        Array.isArray((confirmedRequest as any)?.agentArchives)
-        && (confirmedRequest as any).agentArchives.length > 0
-      ) {
-        throw new BadRequestException(
-          "This request has already been archived.",
-        );
-      }
-
-      if (confirmedSearchActivity.pendingConfirmationToken) {
-        throw new BadRequestException(
-          "A newer confirmation email was sent. Please use the latest Confirm My Search link.",
-        );
-      }
-
-      const renter = await this.renterRepository.findRenterWithReferrer(
-        confirmedRequest.renterId.toString(),
-      );
-      const renterUser
-        = renter?.userId && typeof renter.userId === "object"
-          ? renter.userId
-          : null;
-
-      return {
-        requestId:
-          confirmedRequest.requestId
-          || confirmedRequest.requestName
-          || confirmedRequest._id.toString(),
-        confirmedAt: confirmedSearchActivity.lastConfirmedAt,
-        renterFullName: renter?.fullName || renterUser?.fullName || "there",
-      };
-    }
-
-    if (
-      request.isDeleted
-      || request.status === "deleted"
-      || request.isActive === false
-    ) {
-      throw new BadRequestException("This request is no longer active.");
-    }
-
-    if (
-      Array.isArray((request as any)?.agentArchives)
-      && (request as any).agentArchives.length > 0
-    ) {
-      throw new BadRequestException("This request has already been archived.");
-    }
-
-    const searchActivity = this.getSearchActivity(request);
-    const now = new Date();
-
-    if (
-      !searchActivity.pendingConfirmationToken
-      || searchActivity.pendingConfirmationToken !== token
-    ) {
-      throw new BadRequestException("This confirmation link is invalid.");
-    }
-
-    if (
-      !searchActivity.pendingConfirmationExpiresAt
-      || searchActivity.pendingConfirmationExpiresAt.getTime() < now.getTime()
-    ) {
-      throw new BadRequestException("This confirmation link has expired.");
-    }
-
-    const renter = await this.renterRepository.findRenterWithReferrer(
-      request.renterId.toString(),
-    );
-    const renterUser
-      = renter?.userId && typeof renter.userId === "object"
-        ? renter.userId
-        : null;
-    const renterFullName = renter?.fullName || renterUser?.fullName || "there";
-
-    await this.preMarketRepository.updateById(request._id.toString(), {
-      searchActivity: this.resetSearchConfirmationActivity(
-        (request as any).searchActivity,
-        {
-          lastConfirmedAt: now,
-          lastConfirmedToken: token,
-          lastConfirmedTokenUsedAt: now,
-        },
-      ),
-    } as Partial<IPreMarketRequest>);
-
-    return {
-      requestId:
-        request.requestId || request.requestName || request._id.toString(),
-      confirmedAt: now,
-      renterFullName,
-    };
+    return confirmSearchToken(token, this.searchConfirmationDeps());
   }
 
   /**
@@ -5000,102 +4243,7 @@ export class PreMarketService {
     archivedRequests: number;
     failedCount: number;
   }> {
-    const now = new Date();
-    const requests
-      = await this.preMarketRepository.findActiveRequestsForSearchConfirmationSweep();
-
-    if (requests.length === 0) {
-      return {
-        remindersSent: 0,
-        archivedRequests: 0,
-        failedCount: 0,
-      };
-    }
-
-    const requestIds = requests
-      .map(request => request._id?.toString())
-      .filter((id): id is string => Boolean(id));
-    const latestMatchedAtByRequestId
-      = await this.grantAccessRepository.findLatestMatchedAtByRequestIds(
-        requestIds,
-      );
-
-    let remindersSent = 0;
-    let archivedRequests = 0;
-    let failedCount = 0;
-
-    for (const request of requests) {
-      try {
-        if (
-          request.isDeleted
-          || request.status === "deleted"
-          || request.isActive === false
-        ) {
-          continue;
-        }
-
-        if (
-          Array.isArray((request as any)?.agentArchives)
-          && (request as any).agentArchives.length > 0
-        ) {
-          continue;
-        }
-
-        const searchActivity = this.getSearchActivity(request);
-        if (
-          searchActivity.pendingConfirmationToken
-          && searchActivity.pendingConfirmationExpiresAt
-        ) {
-          if (
-            searchActivity.pendingConfirmationExpiresAt.getTime()
-            <= now.getTime()
-          ) {
-            const archived = await this.archiveForMissingSearchConfirmation(
-              request,
-              now,
-            );
-            if (archived) {
-              archivedRequests += 1;
-            }
-          }
-          continue;
-        }
-
-        const latestMatchedAt
-          = latestMatchedAtByRequestId.get(request._id.toString()) ?? null;
-        const anchor = this.getSearchConfirmationAnchor(
-          request,
-          latestMatchedAt,
-        );
-        if (
-          anchor.getTime() + SEARCH_CONFIRMATION_INTERVAL_MS
-          > now.getTime()
-        ) {
-          continue;
-        }
-
-        const reminderSent = await this.sendActiveSearchConfirmationReminder(
-          request,
-          now,
-        );
-        if (reminderSent) {
-          remindersSent += 1;
-        }
-      }
-      catch (error) {
-        failedCount += 1;
-        logger.error(
-          { error, requestId: request._id?.toString() },
-          "Failed to process automatic search confirmation sweep item",
-        );
-      }
-    }
-
-    return {
-      remindersSent,
-      archivedRequests,
-      failedCount,
-    };
+    return runSearchConfirmationSweep(this.searchConfirmationDeps());
   }
 
   /**
@@ -5107,77 +4255,35 @@ export class PreMarketService {
     skippedCount: number;
     failedCount: number;
   }> {
-    const now = new Date();
-    const requests
-      = await this.preMarketRepository.findActiveUpcomingRequestsForSearchExpansionReminderSweep();
+    return runUpcomingSearchExpansionReminderSweep(this.searchConfirmationDeps());
+  }
 
-    let remindersSent = 0;
-    let skippedCount = 0;
-    let failedCount = 0;
-
-    for (const request of requests) {
-      try {
-        if (
-          request.isDeleted
-          || request.status === "deleted"
-          || request.isActive === false
-          || request.scope !== "Upcoming"
-        ) {
-          skippedCount += 1;
-          continue;
-        }
-
-        if (
-          Array.isArray((request as any)?.agentArchives)
-          && (request as any).agentArchives.length > 0
-        ) {
-          skippedCount += 1;
-          continue;
-        }
-
-        const searchActivity = this.getSearchActivity(request);
-        if (
-          !searchActivity.upcomingScopeSelectedAt
-          || searchActivity.upcomingSearchExpansionReminderSentAt
-        ) {
-          skippedCount += 1;
-          continue;
-        }
-
-        // Any pre-day-7 toggle email suppresses the single automatic email.
-        if (searchActivity.allMarketOfferToggleEmailCount > 0) {
-          skippedCount += 1;
-          continue;
-        }
-
-        if (
-          searchActivity.upcomingScopeSelectedAt.getTime()
-          + UPCOMING_SEARCH_EXPANSION_REMINDER_DELAY_MS
-          > now.getTime()
-        ) {
-          skippedCount += 1;
-          continue;
-        }
-
-        const reminderSent
-          = await this.sendUpcomingSearchExpansionReminder(request, now);
-        if (reminderSent) {
-          remindersSent += 1;
-        }
-      }
-      catch (error) {
-        failedCount += 1;
-        logger.error(
-          { error, requestId: request._id?.toString() },
-          "Failed to process upcoming search expansion reminder sweep item",
-        );
-      }
-    }
-
+  /**
+   * Builds the per-call dependencies of the extracted search-confirmation
+   * lifecycle. Members are resolved from this instance at call time.
+   */
+  private searchConfirmationDeps(): SearchConfirmationDeps {
     return {
-      remindersSent,
-      skippedCount,
-      failedCount,
+      preMarketRepository: this.preMarketRepository,
+      renterRepository: this.renterRepository,
+      grantAccessRepository: this.grantAccessRepository,
+      getSearchActivity: request => this.getSearchActivity(request),
+      getSearchConfirmationAnchor: (request, latestMatchedAt) =>
+        this.getSearchConfirmationAnchor(request, latestMatchedAt),
+      resetSearchConfirmationActivity: (searchActivity, updates) =>
+        this.resetSearchConfirmationActivity(searchActivity, updates),
+      resolveRegisteredAgentId: request =>
+        this.resolveRegisteredAgentIdForRequest(request),
+      getMatchedAgentIds: preMarketRequestId =>
+        this.getMatchedAgentIdsForArchive(preMarketRequestId),
+      getAgentInfo: agentId => this.getArchiveAgentInfo(agentId),
+      buildUniqueEmailList: (emails, excludedEmails) =>
+        this.buildUniqueEmailList(emails, excludedEmails),
+      escapeEmailHtml: value => this.escapeEmailHtml(value),
+      buildConfirmationLink: token =>
+        this.buildActiveRequestConfirmationLink(token),
+      buildEditRequestLink: requestId =>
+        this.buildRenterEditRequestLink(requestId),
     };
   }
 
@@ -5369,288 +4475,17 @@ export class PreMarketService {
     return unique.length > 0 ? unique : undefined;
   }
 
-  private async sendActiveSearchConfirmationReminder(
-    request: IPreMarketRequest,
-    now: Date,
-  ): Promise<boolean> {
-    const renter = await this.renterRepository.findRenterWithReferrer(
-      request.renterId.toString(),
-    );
-    if (!renter?.email) {
-      logger.warn(
-        { requestId: request._id?.toString() },
-        "Skipping active search confirmation reminder because renter email is missing",
-      );
-      return false;
-    }
-
-    const registeredAgentId
-      = await this.resolveRegisteredAgentIdForRequest(request);
-    const matchedAgentIds = await this.getMatchedAgentIdsForArchive(
-      request._id.toString(),
-    );
-    const [registeredAgent, matchedAgents] = await Promise.all([
-      this.getArchiveAgentInfo(registeredAgentId),
-      Promise.all(matchedAgentIds.map(id => this.getArchiveAgentInfo(id))),
-    ]);
-
-    const confirmationToken = randomBytes(24).toString("hex");
-    const confirmationLink
-      = this.buildActiveRequestConfirmationLink(confirmationToken);
-    const expiresAt = new Date(now.getTime() + SEARCH_CONFIRMATION_EXPIRY_MS);
-    const firstName
-      = renter.fullName?.trim().split(/\s+/)[0] || renter.fullName || "there";
-    const cc = this.buildUniqueEmailList(
-      matchedAgents.map(agent => agent.email),
-      [renter.email],
-    );
-    const bodyHtml = `
-      <p>Hi ${this.escapeEmailHtml(firstName)},</p>
-      <p>We are currently working on your behalf to identify apartments that match your request, including opportunities that may not yet be publicly advertised.</p>
-      <p>To continue your search, please confirm that you are still actively looking by clicking below:</p>
-      <p><a href="${this.escapeEmailHtml(confirmationLink)}"><strong style="color: #000000;">Confirm My Search</strong></a></p>
-      <p>Once confirmed, your request will remain active and your next confirmation cycle will reset.</p>
-      <p><strong style="color: #000000;">Important:</strong> If no action is taken, your request on BeforeListed&trade; will be automatically archived within 3 days.</p>
-      <p>If you have any questions, you may reply directly to this email.</p>
-      <p>Thank you,<br>BeforeListed&trade; Support</p>`;
-
-    const result = await emailService.sendActiveSearchConfirmationReminder({
-      to: renter.email,
-      renterName: renter.fullName,
-      subject:
-        "Action Required: Confirm Your Search to Keep Your Request Active (3 days) \u2013 BeforeListed",
-      headerTitle: "Confirm Your Search to Keep Your Request Active",
-      bodyHtml,
-      cc,
-      replyTo: registeredAgent.email || "support@beforelisted.com",
-      templateType: "ACTIVE_SEARCH_CONFIRMATION_REMINDER",
-    });
-
-    if (!result.success) {
-      throw new Error(
-        typeof result.error === "string"
-          ? result.error
-          : "Failed to send confirmation reminder",
-      );
-    }
-
-    await this.preMarketRepository.updateById(request._id.toString(), {
-      searchActivity: {
-        ...((request as any)?.searchActivity ?? {}),
-        lastConfirmationEmailSentAt: now,
-        pendingConfirmationToken: confirmationToken,
-        pendingConfirmationSentAt: now,
-        pendingConfirmationExpiresAt: expiresAt,
-      },
-    } as Partial<IPreMarketRequest>);
-
-    return true;
-  }
-
   private async sendUpcomingSearchExpansionReminder(
     request: IPreMarketRequest,
     now: Date,
     options: { markReminderSent?: boolean } = {},
   ): Promise<boolean> {
-    const requestId = request._id?.toString();
-    if (!requestId) {
-      return false;
-    }
-
-    const renter = await this.renterRepository.findRenterWithReferrer(
-      request.renterId.toString(),
+    return sendUpcomingSearchExpansionEmail(
+      request,
+      now,
+      this.searchConfirmationDeps(),
+      options,
     );
-    if (!renter?.email) {
-      logger.warn(
-        { requestId },
-        "Skipping upcoming search expansion reminder because renter email is missing",
-      );
-      return false;
-    }
-
-    const registeredAgentId
-      = await this.resolveRegisteredAgentIdForRequest(request);
-    const registeredAgent = await this.getArchiveAgentInfo(registeredAgentId);
-    const firstName
-      = renter.fullName?.trim().split(/\s+/)[0] || renter.fullName || "there";
-    const editRequestLink = this.buildRenterEditRequestLink(requestId);
-    const bodyHtml = `
-      <p>Hi ${this.escapeEmailHtml(firstName)},</p>
-      <p>Finding the right upcoming rental can take time because we&rsquo;re looking for an apartment before it is publicly advertised that also closely matches your request.</p>
-      <p>If you&rsquo;re concerned about missing apartments already on the market because they move quickly, you keep coming in second, you have trouble getting to showings, or you&rsquo;d simply appreciate a guiding hand, you can expand your request to include our Rental Specialist Service.</p>
-      <p>Your upcoming request stays active while a rental specialist also assists with the publicly advertised market. In some cases, this may be the same agent already handling your upcoming request.</p>
-      <p>Our rental specialists are experienced Corcoran agents with a proven rental track record, selected and matched to your request.</p>
-      <p><strong>Your Rental Specialist Service includes:</strong></p>
-      <ul>
-        <li>Search multiple rental databases each morning for new opportunities.</li>
-        <li>Vet and filter out poor quality, misleading, or unsuitable listings.</li>
-        <li>Contact agents and owners to confirm availability before scheduling showings.</li>
-        <li>Create and coordinate apartment tours.</li>
-        <li>Take apartment videos for you when you cannot attend in person.</li>
-        <li>Share available information about known issues with certain buildings or owners, based on decades of NYC rental experience.</li>
-        <li>Review and organize your application documents and suggest ways to strengthen your application when needed.</li>
-        <li>Advise you on rental offers, help protect your interests, and guide you through the application and lease signing process.</li>
-      </ul>
-      <p>There is no upfront broker fee. A fee is due only if an apartment is secured, and you pay it only once, whether through an upcoming opportunity or a publicly advertised listing. The fee is typically one month&rsquo;s rent and must be agreed to before the rental specialist begins working with you.</p>
-      <p>Simply edit your request and change your agent assistance option to:</p>
-      <p><strong>Rentals Publicly Advertised + BeforeListed&reg;</strong></p>
-      <p>A rental specialist will then be matched with you and reach out directly.</p>
-      <p style="margin: 28px 0; text-align: center;"><a href="${this.escapeEmailHtml(editRequestLink)}" style="display: inline-block; padding: 12px 22px; background: #1890FF; border-radius: 6px; color: #FFFFFF; font-weight: 700; text-decoration: none;">Edit and Expand My Request</a></p>
-      <p>If you prefer your request to remain limited to upcoming rentals only, no action is needed.</p>
-      <p>Thank you,<br>BeforeListed&trade; Support</p>`;
-
-    if (options.markReminderSent !== false) {
-      const claimedRequest
-        = await this.preMarketRepository.markUpcomingSearchExpansionReminderSent(
-          requestId,
-          now,
-        );
-      if (!claimedRequest) {
-        return false;
-      }
-    }
-
-    const result
-      = await emailService.sendUpcomingRequestSearchExpansionReminder({
-        to: renter.email,
-        renterName: renter.fullName,
-        subject:
-          "Still Searching? Add Rental Specialist Service to Your Request | BeforeListed\u00AE",
-        headerTitle:
-          "Still Searching? Add Rental Specialist Service to Your Request",
-        bodyHtml,
-        replyTo: registeredAgent.email || "support@beforelisted.com",
-        templateType: "UPCOMING_REQUEST_SEARCH_EXPANSION_REMINDER",
-      });
-
-    if (!result.success) {
-      throw new Error(
-        typeof result.error === "string"
-          ? result.error
-          : "Failed to send upcoming search expansion reminder",
-      );
-    }
-
-    return true;
-  }
-
-  private async archiveForMissingSearchConfirmation(
-    request: IPreMarketRequest,
-    now: Date,
-  ): Promise<boolean> {
-    const requestId = request._id.toString();
-    const latestRequest
-      = await this.preMarketRepository.getRequestById(requestId);
-
-    if (
-      !latestRequest
-      || latestRequest.isDeleted
-      || latestRequest.status === "deleted"
-      || latestRequest.isActive === false
-    ) {
-      return false;
-    }
-
-    const latestSearchActivity = this.getSearchActivity(latestRequest);
-    if (
-      !latestSearchActivity.pendingConfirmationToken
-      || !latestSearchActivity.pendingConfirmationExpiresAt
-      || latestSearchActivity.pendingConfirmationExpiresAt.getTime()
-      > now.getTime()
-      || (Array.isArray((latestRequest as any)?.agentArchives)
-        && (latestRequest as any).agentArchives.length > 0)
-    ) {
-      return false;
-    }
-
-    const registeredAgentId
-      = await this.resolveRegisteredAgentIdForRequest(latestRequest);
-    const matchedAgentIds = await this.getMatchedAgentIdsForArchive(requestId);
-    const affectedAgentIds = Array.from(
-      new Set(
-        [registeredAgentId, ...matchedAgentIds].filter((id): id is string =>
-          Boolean(id),
-        ),
-      ),
-    );
-
-    if (affectedAgentIds.length === 0) {
-      return false;
-    }
-
-    const archiveActorId = registeredAgentId || affectedAgentIds[0];
-    const archivedRequest
-      = await this.preMarketRepository.archiveExpiredSearchConfirmation(
-        requestId,
-        latestSearchActivity.pendingConfirmationToken,
-        now,
-        affectedAgentIds.map(affectedAgentId => ({
-          agentId: affectedAgentId,
-          archivedByAgentId: archiveActorId,
-          reason: "search_inactive_automatic",
-          source: "system" as const,
-          archivedAt: now,
-        })),
-      );
-
-    if (!archivedRequest) {
-      return false;
-    }
-
-    const currentRequest
-      = await this.preMarketRepository.getRequestById(requestId);
-    const isStillSystemArchived = affectedAgentIds.every(
-      affectedAgentId =>
-        Array.isArray((currentRequest as any)?.agentArchives)
-        && (currentRequest as any).agentArchives.some(
-          (archive: any) =>
-            archive?.agentId?.toString() === affectedAgentId
-            && archive?.reason === "search_inactive_automatic"
-            && archive?.source === "system",
-        ),
-    );
-
-    if (!currentRequest || !isStillSystemArchived) {
-      return false;
-    }
-
-    const renter = await this.renterRepository.findRenterWithReferrer(
-      currentRequest.renterId.toString(),
-    );
-    if (renter?.email) {
-      const [registeredAgent, matchedAgents] = await Promise.all([
-        this.getArchiveAgentInfo(registeredAgentId),
-        Promise.all(matchedAgentIds.map(id => this.getArchiveAgentInfo(id))),
-      ]);
-      const firstName
-        = renter.fullName?.trim().split(/\s+/)[0] || renter.fullName || "there";
-      const cc = this.buildUniqueEmailList(
-        [registeredAgent.email, ...matchedAgents.map(agent => agent.email)],
-        [renter.email],
-      );
-      const bodyHtml = `
-        <p>Hi ${this.escapeEmailHtml(firstName)},</p>
-        <p>We didn&rsquo;t receive your search confirmation after our last email, so your request on BeforeListed&trade; has been <strong>paused and moved to our archive</strong>.</p>
-        <p>If you&rsquo;re still searching, you can log in to your BeforeListed&trade; dashboard and unarchive your request directly, or simply reply to this email and we&rsquo;ll reactivate it right away.</p>
-        <p>Active requests allow agents to continue reaching out to owners on your behalf for upcoming apartments that may not yet be advertised.</p>
-        <p>If your plans have changed, no action is needed.</p>
-        <p>If you&rsquo;d like to continue your search, we&rsquo;re here to help.</p>
-        <p>Thank you,<br>BeforeListed&trade; Support</p>`;
-
-      await emailService.sendRenterArchiveNotification({
-        to: renter.email,
-        renterName: renter.fullName,
-        subject:
-          "Still Searching? Your Request Was Archived & Search Paused | BeforeListed\u2122",
-        headerTitle: "Your Request Was Paused",
-        bodyHtml,
-        cc,
-        replyTo: registeredAgent.email || "support@beforelisted.com",
-        templateType: "SYSTEM_ARCHIVED_SEARCH_CONFIRMATION_MISSING",
-      });
-    }
-
-    return true;
   }
 
   private async sendUnarchiveNotification({
@@ -5890,118 +4725,16 @@ export class PreMarketService {
   private async notifyNonRegisteredAgentsAboutSharedRequest(
     request: IPreMarketRequest,
     registeredAgentId: string,
-  ): Promise<void> {
-    const recipients
-      = await this.getNonRegisteredAgentRecipientsForSharedRequestNotification(
-        registeredAgentId,
-        request._id?.toString() || "",
-      );
-
-    if (recipients.length === 0) {
-      logger.info(
-        { requestId: request._id?.toString() },
-        "No non-registered agents eligible for shared request notification",
-      );
-      return;
-    }
-
-    const renter = request.renterId
-      ? await this.renterRepository.findRenterWithReferrer(
-          request.renterId.toString(),
-        )
-      : null;
-    const requestId = request.requestId || request._id?.toString() || "N/A";
-    const renterFirstName
-      = renter?.fullName?.trim().split(/\s+/)[0] || "Renter";
-    const minPrice = this.formatCurrencyUSD(request.priceRange?.min);
-    const maxPrice = this.formatCurrencyUSD(request.priceRange?.max);
-    const bedrooms
-      = Array.isArray(request.bedrooms) && request.bedrooms.length > 0
-        ? request.bedrooms.join(", ")
-        : "Any";
-    const bathrooms
-      = Array.isArray(request.bathrooms) && request.bathrooms.length > 0
-        ? request.bathrooms.join(", ")
-        : "Any";
-    const earliestDate = this.formatDateValue(
-      request.movingDateRange?.earliest,
-    );
-    const latestDate = this.formatDateValue(request.movingDateRange?.latest);
-    const location = this.formatRequestLocations(request.locations);
-    const marketScope = request.scope || "Upcoming";
-    const features = this.formatSharedRequestFeatures(request);
-    const preferencesByOrder
-      = Array.isArray(request.preferences) && request.preferences.length > 0
-        ? request.preferences.map(value => String(value)).join(", ")
-        : "Not specified";
-    const submittedAt = this.formatEasternTime(
-      request.createdAt ? new Date(request.createdAt) : new Date(),
-    );
-
-    const sendResults = await Promise.allSettled(
-      recipients.map(recipient =>
-        emailService.sendNonRegisteredAgentSharedRequestNotification({
-          to: recipient.email,
-          agentName: recipient.name,
-          renterFirstName,
-          requestId,
-          marketScope,
-          minPrice,
-          maxPrice,
-          earliestDate,
-          latestDate,
-          bedrooms,
-          bathrooms,
-          location,
-          features,
-          preferencesByOrder,
-          submittedAt,
-        }),
-      ),
-    );
-
-    let sentCount = 0;
-    let failedCount = 0;
-
-    sendResults.forEach((result, index) => {
-      const recipient = recipients[index];
-
-      if (result.status === "rejected") {
-        failedCount += 1;
-        logger.warn(
-          {
-            email: recipient.email,
-            requestId,
-            error:
-              result.reason instanceof Error
-                ? result.reason.message
-                : String(result.reason),
-          },
-          "Failed to send shared request notification to non-registered agent",
-        );
-        return;
-      }
-
-      if (result.value.success) {
-        sentCount += 1;
-      }
-      else {
-        failedCount += 1;
-        logger.warn(
-          {
-            email: recipient.email,
-            requestId,
-            error: result.value.error,
-          },
-          "Shared request notification returned unsuccessful result",
-        );
-      }
+  ): Promise<"dispatch_returned_success" | "unconfirmed" | "suppressed" | "no_recipients"> {
+    return dispatchSharedRequestNotification(request, registeredAgentId, {
+      getRecipients: (agentId, requestId) => this.getNonRegisteredAgentRecipientsForSharedRequestNotification(agentId, requestId),
+      findRenter: userId => this.renterRepository.findRenterWithReferrer(userId),
+      currency: value => this.formatCurrencyUSD(value),
+      date: value => this.formatDateValue(value),
+      locations: value => this.formatRequestLocations(value),
+      features: value => this.formatSharedRequestFeatures(value),
+      easternTime: value => this.formatEasternTime(value),
     });
-
-    logger.info(
-      { requestId, sentCount, failedCount, recipientCount: recipients.length },
-      "Shared request notification dispatch completed",
-    );
   }
 
   private async getNonRegisteredAgentRecipientsForSharedRequestNotification(
@@ -6439,6 +5172,7 @@ export class PreMarketService {
         return {
           ...visibleRequest,
           scope: responseScope,
+          persistedScope: request.scope,
           matchScope: scopePresentation.scope,
           matchedByAgent,
           registeredAgentForView,
@@ -6617,6 +5351,9 @@ export class PreMarketService {
     if (!listingActivationCheck) {
       throw new NotFoundException("Pre-market request not found");
     }
+    if (listingActivationCheck.scope === "All Market" && representationType === "owner_representation") {
+      throw new BadRequestException("All Market requests only allow renter representation.");
+    }
     // Capture the request's current scope at the moment the match is created.
     // Stored on the grant record so the admin scope-toggle lock can later
     // distinguish "matched at All Market" (truly Upcoming (M) → locked) from
@@ -6660,10 +5397,12 @@ export class PreMarketService {
       );
     }
 
-    const existing = await this.grantAccessRepository.findByAgentAndRequest(
-      agentId,
-      requestId,
-    );
+    const existing = representationType === "owner_representation"
+      ? null
+      : await this.grantAccessRepository.findByAgentAndRequest(
+          agentId,
+          requestId,
+        );
 
     // Additional opportunity matching is only meaningful for Upcoming /
     // Upcoming (M) requests — the same agent may know of multiple owners /
@@ -6832,13 +5571,11 @@ export class PreMarketService {
       throw error;
     }
 
-    await this.markSearchMatchedActivity(listingActivationCheck, matchedAt);
-
     if (isOwnerRepresentationMatch) {
       const matchedAgent = await this.userRepository.findById(agentId);
       const matchedAgentProfile
         = await this.agentRepository.findByUserId(agentId);
-      await this.preMarketRepository.addOwnerRepresentationMatch(
+      const ownerMatch = await this.preMarketRepository.addOwnerRepresentationMatch(
         requestId,
         agentId,
         {
@@ -6852,20 +5589,25 @@ export class PreMarketService {
         requestScopeAtMatch,
         brokerFee,
       );
+      if (!ownerMatch) 
+        throw new ConflictException("Request changed or is no longer Upcoming; refresh before matching");
+      await this.markSearchMatchedActivity(listingActivationCheck, matchedAt);
 
       this.notifyRegisteredAgentAboutOwnerRepresentationMatch(
         agentId,
         listingActivationCheck,
         normalizedOpportunityDetails,
-        { matchSummary },
+        { matchSummary, additionalOpportunity: additionalOpportunity && this.hasOwnerRepresentationMatchForAgent(listingActivationCheck, agentId) },
       ).catch((error) => {
         logger.error(
           { error, requestId, agentId },
           "Failed to send owner representation match acknowledgment (non-blocking)",
         );
       });
+      return { requestId, representation_type: "owner_representation", brokerFee, additionalOpportunity: additionalOpportunity && this.hasOwnerRepresentationMatchForAgent(listingActivationCheck, agentId) };
     }
     else {
+      await this.markSearchMatchedActivity(listingActivationCheck, matchedAt);
       await this.preMarketRepository.setAllMarketRequestPrivateAfterMatch(
         requestId,
       );
@@ -6899,65 +5641,20 @@ export class PreMarketService {
     matched: Array<{ requestId: string; result: any }>;
     failed: Array<{ requestId: string; message: string }>;
   }> {
-    const uniqueRequestIds = Array.from(new Set(requestIds.filter(Boolean)));
-    const matched: Array<{ requestId: string; result: any }> = [];
-    const failed: Array<{ requestId: string; message: string }> = [];
-
-    for (const requestId of uniqueRequestIds) {
-      try {
-        const result = await this.matchRequestForAgent(
-          agentId,
-          requestId,
-          representationType,
-          opportunityDetails,
-          additionalOpportunity,
-          matchContext,
-          brokerFee,
-        );
-        matched.push({ requestId, result });
-      }
-      catch (error) {
-        failed.push({
-          requestId,
-          message:
-            error instanceof Error
-              ? error.message
-              : "Unable to match this request",
-        });
-      }
-    }
-
-    return { matched, failed };
+    return matchRequestsSequentially(requestIds, requestId => this.matchRequestForAgent(
+      agentId, 
+      requestId, 
+      representationType, 
+      opportunityDetails, 
+      additionalOpportunity, 
+      matchContext, 
+      brokerFee,
+    ));
   }
 
   // ============================================
   // HELPER: FILTER VISIBILITY
   // ============================================
-
-  private filterRequestVisibility(
-    request: any,
-    hasGrantAccess: boolean,
-  ): IPreMarketRequest {
-    if (hasGrantAccess) {
-      return request;
-    }
-
-    const filtered = {
-      ...request,
-      renterName: undefined,
-      renterEmail: undefined,
-      renterPhone: undefined,
-      renterId: undefined,
-    };
-
-    Object.keys(filtered).forEach((key) => {
-      if (filtered[key] === undefined) {
-        delete filtered[key];
-      }
-    });
-
-    return filtered;
-  }
 
   private async enrichRequestWithRenterInfo(
     request: any,
@@ -7184,8 +5881,7 @@ export class PreMarketService {
       renter,
       context.referrerAgentProfileByUserId,
     );
-    const agentRequestSummary
-      = this.buildAgentRequestSummaryFromRecords(allRequests);
+    const agentRequestSummary = summarizeAgentRequests(allRequests);
     const agentRequests = this.buildAgentRequestDetailsFromRecords(
       allRequests,
       context.agentUserById,
@@ -7260,52 +5956,15 @@ export class PreMarketService {
         preMarketRequestId,
       );
 
-    if (!allRequests || allRequests.length === 0) {
-      return { total: 0, approve: 0, pending: 0 };
-    }
-
-    let approve = 0;
-    let pending = 0;
-
-    for (const req of allRequests) {
-      if (req.status === "free" || req.status === "paid") {
-        approve += 1;
-      }
-      else if (req.status === "pending" || req.status === "approved") {
-        pending += 1;
-      }
-    }
-
-    return {
-      total: allRequests.length,
-      approve,
-      pending,
-    };
+    return summarizeAgentRequests(allRequests);
   }
 
   private async buildRenterInfo(renter: any): Promise<AdminRenterInfo> {
     if (!renter) {
-      return {
-        renterId: "",
-        fullName: "Unknown renter",
-        email: "",
-        registrationType: "normal",
-      };
+      return unknownAdminRenterInfo();
     }
 
-    const profileImageUrl
-      = typeof renter.userId === "object" && renter.userId
-        ? renter.userId.profileImageUrl || null
-        : null;
-
-    const renterInfo: AdminRenterInfo = {
-      renterId: renter._id?.toString() || renter.renterId?.toString() || "",
-      fullName: renter.fullName || "",
-      email: renter.email || "",
-      phoneNumber: renter.phoneNumber,
-      profileImageUrl,
-      registrationType: renter.registrationType || "normal",
-    };
+    const renterInfo = buildAdminRenterBaseInfo(renter);
 
     if (
       renter.registrationType === "agent_referral"
@@ -7323,15 +5982,11 @@ export class PreMarketService {
         const referrerAgentProfile = referrerId
           ? await this.agentRepository.findByUserId(referrerId)
           : null;
-        renterInfo.referralInfo = {
+        renterInfo.referralInfo = buildAgentReferralInfo(
+          referrer,
           referrerId,
-          referrerName: referrer.fullName || referrer.name || "Unknown",
-          activationLink: referrerAgentProfile?.activationLink || null,
-          referrerEmail: referrer.email || null,
-          referrerPhoneNumber: referrer.phoneNumber || null,
-          referralCode: referrer.referralCode || null,
-          referrerType: "AGENT",
-        };
+          referrerAgentProfile,
+        );
       }
     }
     else if (
@@ -7346,28 +6001,17 @@ export class PreMarketService {
             );
 
       if (referrer) {
-        renterInfo.referralInfo = {
-          referrerId: referrer._id?.toString() || "",
-          referrerName: referrer.fullName || referrer.name || "Unknown",
-          referrerEmail: referrer.email || null,
-          referrerPhoneNumber: referrer.phoneNumber || null,
-          referralCode: referrer.referralCode || null,
-          referrerType: "ADMIN",
-        };
+        renterInfo.referralInfo = buildAdminReferralInfo(
+          referrer,
+          referrer._id?.toString() || "",
+        );
       }
     }
 
     if (!renterInfo.referralInfo) {
-      const defaultAgent = await this.getDefaultReferralAgent();
-      renterInfo.referralInfo = {
-        referrerId: defaultAgent.id,
-        referrerName: defaultAgent.fullName,
-        activationLink: defaultAgent.activationLink,
-        referrerEmail: defaultAgent.email,
-        referrerPhoneNumber: defaultAgent.phoneNumber,
-        referralCode: defaultAgent.referralCode,
-        referrerType: "AGENT",
-      };
+      renterInfo.referralInfo = buildDefaultReferralInfo(
+        await this.getDefaultReferralAgent(),
+      );
     }
 
     return renterInfo;
@@ -7378,108 +6022,44 @@ export class PreMarketService {
     referrerAgentProfileByUserId: Map<string, any>,
   ): Promise<AdminRenterInfo> {
     if (!renter) {
-      return {
-        renterId: "",
-        fullName: "Unknown renter",
-        email: "",
-        registrationType: "normal",
-      };
+      return unknownAdminRenterInfo();
     }
 
-    const profileImageUrl
-      = typeof renter.userId === "object" && renter.userId
-        ? renter.userId.profileImageUrl || null
-        : null;
-
-    const renterInfo: AdminRenterInfo = {
-      renterId: renter._id?.toString() || renter.renterId?.toString() || "",
-      fullName: renter.fullName || "",
-      email: renter.email || "",
-      phoneNumber: renter.phoneNumber,
-      profileImageUrl,
-      registrationType: renter.registrationType || "normal",
-    };
+    const renterInfo = buildAdminRenterBaseInfo(renter);
 
     if (
       renter.registrationType === "agent_referral"
       && renter.referredByAgentId
     ) {
       const referrer = renter.referredByAgentId;
-
-      if (referrer) {
-        const referrerId = this.normalizeUserId(referrer) || "";
-        const referrerAgentProfile = referrerId
-          ? referrerAgentProfileByUserId.get(referrerId) || null
-          : null;
-        renterInfo.referralInfo = {
-          referrerId,
-          referrerName: referrer.fullName || referrer.name || "Unknown",
-          activationLink: referrerAgentProfile?.activationLink || null,
-          referrerEmail: referrer.email || null,
-          referrerPhoneNumber: referrer.phoneNumber || null,
-          referralCode: referrer.referralCode || null,
-          referrerType: "AGENT",
-        };
-      }
+      const referrerId = this.normalizeUserId(referrer) || "";
+      const referrerAgentProfile = referrerId
+        ? referrerAgentProfileByUserId.get(referrerId) || null
+        : null;
+      renterInfo.referralInfo = buildAgentReferralInfo(
+        referrer,
+        referrerId,
+        referrerAgentProfile,
+      );
     }
     else if (
       renter.registrationType === "admin_referral"
       && renter.referredByAdminId
     ) {
       const referrer = renter.referredByAdminId;
-
-      if (referrer) {
-        renterInfo.referralInfo = {
-          referrerId: this.normalizeUserId(referrer) || "",
-          referrerName: referrer.fullName || referrer.name || "Unknown",
-          referrerEmail: referrer.email || null,
-          referrerPhoneNumber: referrer.phoneNumber || null,
-          referralCode: referrer.referralCode || null,
-          referrerType: "ADMIN",
-        };
-      }
+      renterInfo.referralInfo = buildAdminReferralInfo(
+        referrer,
+        this.normalizeUserId(referrer) || "",
+      );
     }
 
     if (!renterInfo.referralInfo) {
-      const defaultAgent = await this.getDefaultReferralAgent();
-      renterInfo.referralInfo = {
-        referrerId: defaultAgent.id,
-        referrerName: defaultAgent.fullName,
-        activationLink: defaultAgent.activationLink,
-        referrerEmail: defaultAgent.email,
-        referrerPhoneNumber: defaultAgent.phoneNumber,
-        referralCode: defaultAgent.referralCode,
-        referrerType: "AGENT",
-      };
+      renterInfo.referralInfo = buildDefaultReferralInfo(
+        await this.getDefaultReferralAgent(),
+      );
     }
 
     return renterInfo;
-  }
-
-  private buildAgentRequestSummaryFromRecords(
-    allRequests: IGrantAccessRequest[],
-  ): AdminAgentRequestSummary {
-    if (!allRequests || allRequests.length === 0) {
-      return { total: 0, approve: 0, pending: 0 };
-    }
-
-    let approve = 0;
-    let pending = 0;
-
-    for (const req of allRequests) {
-      if (req.status === "free" || req.status === "paid") {
-        approve += 1;
-      }
-      else if (req.status === "pending" || req.status === "approved") {
-        pending += 1;
-      }
-    }
-
-    return {
-      total: allRequests.length,
-      approve,
-      pending,
-    };
   }
 
   private buildAgentRequestDetailsFromRecords(
@@ -7487,76 +6067,13 @@ export class PreMarketService {
     agentUserById: Map<string, any>,
     agentProfileByUserId: Map<string, any>,
   ): AgentRequestDetail[] {
-    if (!allRequests || allRequests.length === 0) {
-      return [];
-    }
-
-    return allRequests.map((req: any) => {
+    return (allRequests || []).map((req: any) => {
       const agentUserId = req.agentId?.toString() || "";
-      const agent = agentUserId ? agentUserById.get(agentUserId) : null;
-      const agentProfile = agentUserId
-        ? agentProfileByUserId.get(agentUserId) || null
-        : null;
-      const agentInfo = agent
-        ? {
-            agentId: agent._id?.toString() || "",
-            fullName: agent.fullName || "",
-            email: agent.email || "",
-            phoneNumber: agent.phoneNumber || undefined,
-            role: (agent.role as string) || "Agent",
-            activationLink: agentProfile?.activationLink || null,
-            profileImageUrl: (agent.profileImageUrl || undefined) as
-            | string
-            | undefined,
-          }
-        : {
-            agentId: agentUserId,
-            fullName: "Unknown Agent",
-            email: "",
-            phoneNumber: undefined,
-            role: "Agent",
-            activationLink: agentProfile?.activationLink || null,
-            profileImageUrl: undefined,
-          };
-      const baseStatus
-        = (req.status as "pending" | "approved" | "free" | "rejected" | "paid")
-          || "pending";
-      const isChargePending
-        = baseStatus === "pending"
-          && req.adminDecision?.isFree === false
-          && (req.payment?.paymentStatus || (req.payment as any)?.status)
-          === "pending";
-      const isChargeApplied
-        = baseStatus === "pending"
-          && req.adminDecision?.isFree === false
-          && (req.payment?.amount > 0 || (req.payment as any)?.status) === "pending";
-      const normalizedStatus
-        = baseStatus === "approved" ? "approved" : baseStatus;
-      const displayStatus
-        = isChargePending && isChargeApplied ? "approved" : normalizedStatus;
-      const paymentInfo
-        = baseStatus === "free"
-          ? {
-              amount: req.payment?.amount || 0,
-              currency: req.payment?.currency || "USD",
-              status: "free",
-            }
-          : req.payment
-            ? {
-                amount: req.payment.amount || 0,
-                currency: req.payment.currency || "USD",
-                status: req.payment.paymentStatus || "pending",
-              }
-            : undefined;
-
-      return {
-        _id: req._id?.toString() || "",
-        agentId: req.agentId?.toString() || "",
-        agent: agentInfo,
-        status: displayStatus,
-        requestedAt: req.createdAt || new Date(),
-        payment: paymentInfo,
-      };
+      return buildAgentRequestDetail(
+        req,
+        agentUserId ? agentUserById.get(agentUserId) : null,
+        agentUserId ? agentProfileByUserId.get(agentUserId) || null : null,
+      );
     });
   }
 
@@ -7573,94 +6090,18 @@ export class PreMarketService {
       return [];
     }
 
-    // Fetch full agent details for each request
-    const requestsWithAgents = await Promise.all(
+    // Agent user and profile lookups stay per record for the detail view.
+    return Promise.all(
       allRequests.map(async (req: any) => {
-        // Get agent user details
         const agentUserId = req.agentId?.toString() || "";
         const [agent, agentProfile] = await Promise.all([
           this.userRepository.findById(agentUserId),
           agentUserId ? this.agentRepository.findByUserId(agentUserId) : null,
         ]);
 
-        // Build agent object with proper types
-        const agentInfo = agent
-          ? {
-              agentId: agent._id?.toString() || "",
-              fullName: agent.fullName || "",
-              email: agent.email || "",
-              phoneNumber: agent.phoneNumber || undefined,
-              role: (agent.role as string) || "Agent",
-              activationLink: agentProfile?.activationLink || null,
-              profileImageUrl: (agent.profileImageUrl || undefined) as
-              | string
-              | undefined,
-            }
-          : {
-              agentId: agentUserId,
-              fullName: "Unknown Agent",
-              email: "",
-              phoneNumber: undefined,
-              role: "Agent",
-              activationLink: agentProfile?.activationLink || null,
-              profileImageUrl: undefined,
-            };
-
-        const baseStatus
-          = (req.status as
-          | "pending"
-          | "approved"
-          | "free"
-          | "rejected"
-          | "paid") || "pending";
-
-        const isChargePending
-          = baseStatus === "pending"
-            && req.adminDecision?.isFree === false
-            && (req.payment?.paymentStatus || (req.payment as any)?.status)
-            === "pending";
-
-        const isChargeApplied
-          = baseStatus === "pending"
-            && req.adminDecision?.isFree === false
-            && (req.payment?.amount > 0 || (req.payment as any)?.status)
-            === "pending";
-
-        const normalizedStatus
-          = baseStatus === "approved" ? "approved" : baseStatus;
-
-        const displayStatus
-          = isChargePending && isChargeApplied ? "approved" : normalizedStatus;
-
-        const paymentInfo
-          = baseStatus === "free"
-            ? {
-                amount: req.payment?.amount || 0,
-                currency: req.payment?.currency || "USD",
-                status: "free",
-              }
-            : req.payment
-              ? {
-                  amount: req.payment.amount || 0,
-                  currency: req.payment.currency || "USD",
-                  status: req.payment.paymentStatus || "pending",
-                }
-              : undefined;
-
-        const agentRequestDetail: AgentRequestDetail = {
-          _id: req._id?.toString() || "",
-          agentId: req.agentId?.toString() || "",
-          agent: agentInfo,
-          status: displayStatus,
-          requestedAt: req.createdAt || new Date(),
-          payment: paymentInfo,
-        };
-
-        return agentRequestDetail;
+        return buildAgentRequestDetail(req, agent, agentProfile);
       }),
     );
-
-    return requestsWithAgents;
   }
 
   /**
@@ -8084,7 +6525,7 @@ export class PreMarketService {
 
     if (!renter?.fullName) {
       logger.warn(
-        { requestId: preMarketRequest._id },
+        { requestId: preMarketRequest._id, code: "MISSING_RENTER_NAME" },
         "Renter not found for owner representation match acknowledgment",
       );
       return;
@@ -8093,14 +6534,20 @@ export class PreMarketService {
     const matchedAgent = await this.userRepository.findById(agentId);
     if (!matchedAgent?.email) {
       logger.warn(
-        { agentId, requestId: preMarketRequest._id },
+        { agentId, requestId: preMarketRequest._id, code: "MISSING_CLOSING_AGENT_IDENTITY" },
         "Matched agent not found for owner representation match acknowledgment",
       );
       return;
     }
 
-    const registeredAgentId
-      = await this.resolveRegisteredAgentIdForRequest(preMarketRequest);
+    let registeredAgentId: string | null;
+    try {
+      registeredAgentId = await this.resolveRegisteredAgentIdForRequest(preMarketRequest);
+    }
+    catch {
+      logger.error({ requestId: preMarketRequest._id, code: "MISSING_REGISTERED_AGENT_IDENTITY" }, "Owner referral notification not completed");
+      return;
+    }
     const registeredAgent = await this.getArchiveAgentInfo(registeredAgentId);
     const matchedAgentProfile
       = await this.agentRepository.findByUserId(agentId);
@@ -8126,7 +6573,18 @@ export class PreMarketService {
       email: registeredAgent.email,
     });
 
-    await emailService.sendOwnerRepresentationMatchReferralAcknowledgment({
+    // Do not infer a referral identity from a fallback display or default agent.
+    const referralAgentId = this.normalizeUserId(renter.referredByAgentId)
+      ?? this.normalizeUserId(preMarketRequest.referralAgentId);
+    let referralRegisteredAgent: { fullName?: string; email?: string } | null = null;
+    try {
+      referralRegisteredAgent = referralAgentId ? await this.userRepository.findById(referralAgentId) : null;
+    }
+    catch {
+      logger.warn({ requestId: preMarketRequest._id }, "Unable to resolve registered agent for referral agreement");
+    }
+
+    const referralResult = await emailService.sendOwnerRepresentationMatchReferralAcknowledgment({
       to: registeredAgent.email,
       registeredAgentFirstName,
       renterFullName: renter.fullName,
@@ -8149,9 +6607,16 @@ export class PreMarketService {
       opportunityDetails,
       additionalOpportunity: options.additionalOpportunity,
       requestRepresentedByTuvalMor,
+      referralScope: preMarketRequest.scope,
+      referralRegisteredAgentName: referralRegisteredAgent?.fullName,
+      referralRegisteredAgentIsTuval: referralRegisteredAgent && registeredAgentId === referralAgentId ? this.isTuvalMorAgent(referralRegisteredAgent) : undefined,
+      referralIsOwnRenter: referralAgentId ? referralAgentId === agentId : undefined,
       matchSummary: options.matchSummary,
       cc,
     });
+    if (!referralResult.success) {
+      logger.error({ requestId: preMarketRequest._id, code: referralResult.referralErrorCode || "REFERRAL_EMAIL_DELIVERY_FAILED" }, "Owner referral notification not completed");
+    }
   }
 
   private async notifyRenterAboutMatchedOpportunity(
@@ -8171,7 +6636,7 @@ export class PreMarketService {
 
     if (!renter?.email || !renter.fullName) {
       logger.warn(
-        { requestId: preMarketRequest._id },
+        { requestId: preMarketRequest._id, code: !renter?.fullName ? "MISSING_RENTER_NAME" : "MISSING_RENTER_RECIPIENT" },
         "Renter not found for match notification",
       );
       return;
@@ -8180,7 +6645,7 @@ export class PreMarketService {
     const agent = await this.userRepository.findById(agentId);
     if (!agent?.email) {
       logger.warn(
-        { agentId, requestId: preMarketRequest._id },
+        { agentId, requestId: preMarketRequest._id, code: "MISSING_CLOSING_AGENT_IDENTITY" },
         "Matching agent not found for match notification",
       );
       return;
@@ -8347,7 +6812,16 @@ export class PreMarketService {
         [registeredAgentEmail, env.ADMIN_EMAIL, SYSTEM_DEFAULT_AGENT.email],
         [agent.email],
       );
-      await emailService.sendMatchReferralAcknowledgmentToMatchingAgent({
+      const referralAgentId = this.normalizeUserId(renter.referredByAgentId)
+        ?? this.normalizeUserId(preMarketRequest.referralAgentId);
+      let referralRegisteredAgent: { fullName?: string; email?: string } | null = null;
+      try {
+        referralRegisteredAgent = referralAgentId ? await this.userRepository.findById(referralAgentId) : null;
+      }
+      catch {
+        logger.warn({ requestId: preMarketRequest._id }, "Unable to resolve registered agent for referral agreement");
+      }
+      const referralResult = await emailService.sendMatchReferralAcknowledgmentToMatchingAgent({
         to: agent.email,
         matchedAgentName: agent.fullName || agent.email || "Agent",
         renterFullName: renter.fullName,
@@ -8356,8 +6830,16 @@ export class PreMarketService {
         registeredAgentBrokerage,
         requestRepresentedByTuvalMor,
         matchedAgentIsTuvalMor,
+        referralScope: preMarketRequest.scope,
+        referralRegisteredAgentName: referralRegisteredAgent?.fullName,
+        referralMatchedAgentName: agent.fullName,
+        referralRegisteredAgentIsTuval: referralRegisteredAgent?.email && referralRegisteredAgent.email.toLowerCase() === registeredAgentEmail.toLowerCase() ? this.isTuvalMorAgent(referralRegisteredAgent) : undefined,
+        referralIsOwnRenter: referralAgentId ? referralAgentId === agentId : undefined,
         cc: agentAckCcEmails,
       });
+      if (!referralResult.success) {
+        logger.error({ requestId: preMarketRequest._id, code: referralResult.referralErrorCode || "REFERRAL_EMAIL_DELIVERY_FAILED" }, "Renter referral notification not completed");
+      }
 
       if (options.additionalOpportunity) {
         return;
@@ -9147,41 +7629,6 @@ export class PreMarketService {
         referrerType,
       },
     };
-  }
-
-  private async markRequestsAsDeletedInConsolidatedExcel(
-    requestIds: string[],
-  ): Promise<void> {
-    const normalizedRequestIds = requestIds
-      .map(requestId => requestId?.trim())
-      .filter((requestId): requestId is string => Boolean(requestId));
-
-    if (normalizedRequestIds.length === 0) {
-      return;
-    }
-
-    try {
-      const updatedCount
-        = await this.excelService.updateConsolidatedPreMarketStatuses(
-          normalizedRequestIds.map(requestId => ({
-            requestId,
-            status: "Archived",
-          })),
-        );
-
-      if (updatedCount === 0) {
-        logger.warn(
-          { requestIds: normalizedRequestIds },
-          "No consolidated Excel rows were updated for deleted requests",
-        );
-      }
-    }
-    catch (error) {
-      logger.error(
-        { error, requestIds: normalizedRequestIds },
-        "Failed to mark requests as deleted in consolidated Excel",
-      );
-    }
   }
 
   private async updateConsolidatedExcel(): Promise<void> {

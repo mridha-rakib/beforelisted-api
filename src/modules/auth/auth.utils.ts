@@ -4,7 +4,9 @@ import { v4 as uuidv4 } from "uuid";
 
 // file: src/modules/auth/auth.utils.ts
 import { JWT, OTP, REFERRAL_CODE } from "@/constants/app.constants";
+import { ErrorCodeEnum } from "@/enums/error-code.enum";
 import { env } from "@/env";
+import { UnauthorizedException } from "@/utils/app-error.utils";
 
 import type { JWTPayload } from "../user/user.type.js";
 
@@ -31,11 +33,16 @@ Verify Access Token
    */
   static verifyAccessToken(token: string): JWTPayload {
     try {
-      const decoded = jwt.verify(token, env.JWT_SECRET);
+      const decoded = jwt.verify(token, env.JWT_SECRET, { algorithms: ["HS256"] });
       return decoded as JWTPayload;
     }
     catch {
-      throw new Error("Invalid or expired access token");
+      // A malformed, tampered or expired token is an authentication failure
+      // (401), never a server error, so clients can refresh or sign in again.
+      throw new UnauthorizedException(
+        "Invalid or expired access token",
+        ErrorCodeEnum.AUTH_TOKEN_INVALID,
+      );
     }
   }
 
@@ -45,11 +52,14 @@ Verify Refresh Token
    */
   static verifyRefreshToken(token: string): JWTPayload {
     try {
-      const decoded = jwt.verify(token, env.JWT_REFRESH_SECRET);
+      const decoded = jwt.verify(token, env.JWT_REFRESH_SECRET, { algorithms: ["HS256"] });
       return decoded as JWTPayload;
     }
     catch {
-      throw new Error("Invalid or expired refresh token");
+      throw new UnauthorizedException(
+        "Invalid or expired refresh token",
+        ErrorCodeEnum.AUTH_TOKEN_INVALID,
+      );
     }
   }
 

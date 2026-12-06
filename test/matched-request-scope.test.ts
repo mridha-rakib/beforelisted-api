@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { PreMarketService } from "../src/modules/pre-market/pre-market.service";
+import { PreMarketService } from "../src/modules/pre-market/pre-market.service.js";
 
 describe("matched All Market scope", () => {
   const cases = [
@@ -15,7 +15,7 @@ describe("matched All Market scope", () => {
 
   it.each(cases)("shows $expected for $name for every viewer", async ({ scope, records, owners, expected }) => {
     // Exercise the presentation used by list/detail endpoints without database access.
-    const service = Object.create(PreMarketService.prototype) as PreMarketService;
+    const service = new PreMarketService();
     Object.assign(service, {
       grantAccessRepository: { findByPreMarketRequestId: async () => records },
       getAgentArchiveStatus: () => ({ isArchivedForAgent: false }),
@@ -25,7 +25,9 @@ describe("matched All Market scope", () => {
     });
     for (const viewer of ["registered-agent", "owner-agent", "other-agent"]) {
       const result = await service.getScopePresentationForAgent(viewer, {
-        _id: "request-1", scope, ownerRepresentationMatches: owners,
+        _id: "request-1", 
+        scope, 
+        ownerRepresentationMatches: owners,
       } as any, { scopeAtMatch: "Upcoming" } as any);
       expect(result.scope).toBe(expected);
     }

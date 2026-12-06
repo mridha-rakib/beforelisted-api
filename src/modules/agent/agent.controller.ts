@@ -6,6 +6,7 @@ import { COOKIE_CONFIG } from "@/config/cookie.config";
 import { ROLES } from "@/constants/app.constants";
 import { asyncHandler } from "@/middlewares/async-handler.middleware";
 import { logger } from "@/middlewares/pino-logger";
+import { emailSiteUrl } from "@/services/email-branding";
 import {
   BadRequestException,
   ForbiddenException,
@@ -19,6 +20,7 @@ import { UserService } from "../user/user.service.js";
 import { AgentOpportunityMessageHistoryService } from "./agent-opportunity-message-history.service.js";
 import {
   activateAgentWithLinkSchema,
+  adminSecondaryEmailSchema,
   agentRegisterSchema,
   agentToggleActiveSchema,
   createAgentProfileSchema,
@@ -38,6 +40,12 @@ export class AgentController {
     this.opportunityMessageHistoryService
       = new AgentOpportunityMessageHistoryService();
   }
+
+  adminUpdateSecondaryEmail = asyncHandler(async (req: Request, res: Response) => {
+    const validated = await zParse(adminSecondaryEmailSchema, req);
+    const result = await this.service.adminUpdateSecondaryEmail(validated.params.userId, validated.body);
+    ApiResponse.success(res, result, "Secondary email updated successfully");
+  });
 
   createAgentProfile = asyncHandler(
     async (req: Request, res: Response, _next: NextFunction) => {
@@ -136,10 +144,10 @@ export class AgentController {
       const stats = await this.service.getReferralStats(userId);
       const referralCode = stats.referralCode;
       const referralLink = referralCode
-        ? `https://beforelisted.com/signup/renter?ref=${referralCode}`
+        ? emailSiteUrl(`/signup/renter?ref=${encodeURIComponent(referralCode)}`)
         : null;
       const loginLink = referralCode
-        ? `https://beforelisted.com/signin?ref=${referralCode}`
+        ? emailSiteUrl(`/signin?ref=${encodeURIComponent(referralCode)}`)
         : null;
 
       // Return formatted response

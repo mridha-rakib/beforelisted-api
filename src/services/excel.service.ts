@@ -74,6 +74,8 @@ export class ExcelService {
         "Status",
         "Shared Visibility",
         "Created Date",
+        "Marketing Emails",
+        "Register Date",
       ];
 
       // Add header row with styling
@@ -118,7 +120,11 @@ export class ExcelService {
       // Add data rows
       let rowCount = 1;
       for (const row of rows) {
-        const dataRow = worksheet.addRow(this.buildConsolidatedRequestRow(row));
+        const dataRow = worksheet.addRow([
+          ...this.buildConsolidatedRequestRow(row),
+          row.marketing_emails ?? "Active",
+          row.registrationDate ? this.formatDate(row.registrationDate) : "",
+        ]);
 
         // Alternate row colors
         if (rowCount % 2 === 0) {
@@ -134,6 +140,7 @@ export class ExcelService {
         dataRow.getCell(25).alignment = { horizontal: "center" };
         dataRow.getCell(26).alignment = { horizontal: "center" };
         dataRow.getCell(27).alignment = { horizontal: "center" };
+        dataRow.getCell(28).alignment = { horizontal: "center" };
 
         rowCount++;
       }
@@ -167,6 +174,8 @@ export class ExcelService {
         12, // Status
         16, // Shared Visibility
         15, // Created Date
+        18, // Marketing Emails
+        15, // Register Date
       ];
 
       worksheet.columns = columnWidths.map(width => ({
@@ -176,7 +185,7 @@ export class ExcelService {
       if (rows.length > 0) {
         worksheet.autoFilter = {
           from: "A1",
-          to: `AA${rows.length + 1}`,
+          to: `${worksheet.getColumn(headers.length).letter}${rows.length + 1}`,
         };
       }
 
@@ -1197,6 +1206,8 @@ export class ExcelService {
         "Verification status",
         "Active Status",
         "Total Referrals",
+        "Secondary Email",
+        "CRM (Yes/No)",
       ];
 
       const headerRow = worksheet.addRow(headers);
@@ -1252,6 +1263,8 @@ export class ExcelService {
           userInfo?.emailVerified ? "Verified" : "Not Verified",
           agent.isActive ? "Active" : "Inactive",
           agent.totalRentersReferred || 0,
+          agent.secondaryEmail || "",
+          agent.secondaryEmail && agent.secondaryEmailIsCrm ? "Yes" : "No",
         ]);
 
         // Alternating row colors

@@ -12,6 +12,9 @@ const controller = new RenterController();
 
 router.get("/registration-link/status", controller.getRegistrationLinkStatus);
 
+router.post("/marketing/unsubscribe", apiLimiter, controller.unsubscribeMarketing);
+router.post("/marketing/postmark/subscription-change", controller.marketingSubscriptionWebhook);
+
 router.post("/register", apiLimiter, controller.registerRenter);
 
 router.post(
@@ -88,6 +91,20 @@ router.get(
   authMiddleware.verifyToken,
   authMiddleware.authorize("Admin"),
   controller.getAllRenters.bind(controller),
+);
+
+router.post(
+  "/admin/renters/:renterId/marketing-unsubscribe",
+  authMiddleware.verifyToken,
+  authMiddleware.authorize("Admin"),
+  controller.adminUnsubscribeMarketing,
+);
+
+router.post(
+  "/admin/renters/:renterId/marketing-reactivate",
+  authMiddleware.verifyToken,
+  authMiddleware.authorize("Admin"),
+  controller.adminReactivateMarketing,
 );
 
 /**

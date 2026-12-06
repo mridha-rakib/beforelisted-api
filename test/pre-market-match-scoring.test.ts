@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
+import type { MatchApartmentInput } from "../src/modules/pre-market/pre-market-match-scoring.js";
+
 import {
-  type MatchApartmentInput,
+  
   scorePreMarketRequest,
-} from "../src/modules/pre-market/pre-market-match-scoring";
-import { PreMarketService } from "../src/modules/pre-market/pre-market.service";
+} from "../src/modules/pre-market/pre-market-match-scoring.js";
+import { PreMarketService } from "../src/modules/pre-market/pre-market.service.js";
 
 const baseApartment: MatchApartmentInput = {
   borough: "Manhattan",
@@ -423,6 +425,7 @@ describe("PreMarketService match search disclosure behavior", () => {
       {
         ...requestBase,
         _id: "shared-matched",
+        viewedBy: { grantAccessAgents: ["other-agent"], normalAgents: [] },
         renterId: "renter-matched",
         visibility: "shared",
         referralAgentId: "other-agent",
@@ -445,6 +448,7 @@ describe("PreMarketService match search disclosure behavior", () => {
         {
           _id: "grant-1",
           preMarketRequestId: "shared-matched",
+          agentId: "other-agent",
           status: "free",
           representation_type: "renter_representation",
         },
@@ -453,6 +457,7 @@ describe("PreMarketService match search disclosure behavior", () => {
         {
           _id: "grant-1",
           preMarketRequestId: "shared-matched",
+          agentId: "other-agent",
           status: "free",
           representation_type: "renter_representation",
         },
@@ -463,12 +468,14 @@ describe("PreMarketService match search disclosure behavior", () => {
               {
                 _id: "grant-1",
                 preMarketRequestId: "shared-matched",
+                agentId: "other-agent",
                 status: "free",
                 representation_type: "renter_representation",
               },
             ]
           : [],
     };
+    serviceAny.userRepository = { findByIds: async () => [{ _id: "other-agent", fullName: "Synthetic Matching Agent" }] };
     serviceAny.buildRequestVisibilityFilterForAgent = async () => ({});
     serviceAny.buildAgentVisibilityFilter = () => ({});
     serviceAny.buildAgentArchiveExclusionFilter = () => ({});
@@ -494,7 +501,7 @@ describe("PreMarketService match search disclosure behavior", () => {
       baseApartment,
       { page: 1, limit: 10 },
     );
-    const byId = new Map(result.data.map((item) => [item._id, item]));
+    const byId = new Map(result.data.map(item => [item._id, item]));
 
     expect(byId.has("private-no-disclosure")).toBe(false);
     expect(byId.has("shared-visible")).toBe(true);
@@ -701,8 +708,8 @@ describe("PreMarketService registered-agent matching", () => {
   };
 
   it("allows the registered agent to match their own confirmed private renter without global grant access", async () => {
-    const { agentId, createdGrantAccess, requestId, service } =
-      buildService("agent-own-renter");
+    const { agentId, createdGrantAccess, requestId, service }
+      = buildService("agent-own-renter");
 
     const result = await service.matchRequestForAgent(
       agentId,
@@ -893,7 +900,7 @@ describe("PreMarketService additional opportunities", () => {
 });
 
 describe("PreMarketService owner-representation notifications", () => {
-  it("sends Template 29 acknowledgment without creating a grant-access record or flipping All Market to private", async () => {
+  it("sends Template 29 acknowledgment without creating a grant-access record or changing Upcoming visibility", async () => {
     const agentId = "matched-owner-agent";
     const requestId = "507f1f77bcf86cd799439099";
     const request = {
@@ -904,7 +911,7 @@ describe("PreMarketService owner-representation notifications", () => {
       shareConsent: true,
       status: "Available",
       isActive: true,
-      scope: "All Market",
+      scope: "Upcoming",
       registrationDisclosureConfirmations: [],
     };
     const service = new PreMarketService();
@@ -994,6 +1001,7 @@ describe("PreMarketService owner-representation notifications", () => {
     );
 
     expect(grantAccessCreated).toBe(0);
+    expect(result).toMatchObject({ requestId, representation_type: "owner_representation", brokerFee: "Talk to Renter First" });
     expect(setAllMarketPrivateCalled).toBe(0);
     expect(ownerRepresentationMatches).toHaveLength(1);
     expect(ownerRepresentationMatches[0]).toMatchObject({
@@ -1021,6 +1029,7 @@ describe("PreMarketService owner-representation notifications", () => {
       status: "Available",
       isActive: true,
       scope: "Upcoming",
+      ownerRepresentationMatches: [{ agentId }],
       registrationDisclosureConfirmations: [],
     };
     const existingMatch = {
@@ -1032,6 +1041,8 @@ describe("PreMarketService owner-representation notifications", () => {
     };
     const service = new PreMarketService();
     const serviceAny = service as any;
+    serviceAny.userRepository = { findById: async () => ({ fullName: "Synthetic Owner Agent", email: "owner@example.invalid" }) };
+    serviceAny.markSearchMatchedActivity = async () => undefined;
     const ownerAcknowledgments: Array<Record<string, unknown>> = [];
     let renterNotificationCount = 0;
 
@@ -1046,6 +1057,7 @@ describe("PreMarketService owner-representation notifications", () => {
       findByIdWithActivationStatus: async () => request,
       updateById: async () => request,
       setAllMarketRequestPrivateAfterMatch: async () => undefined,
+      addOwnerRepresentationMatch: async () => request,
     };
     serviceAny.grantAccessRepository = {
       findByAgentAndRequest: async () => existingMatch,
@@ -1083,7 +1095,8 @@ describe("PreMarketService owner-representation notifications", () => {
     );
 
     expect(result).toMatchObject({
-      _id: "grant-owner-existing",
+      requestId,
+      representation_type: "owner_representation",
       additionalOpportunity: true,
     });
     expect(ownerAcknowledgments).toEqual([
@@ -1152,7 +1165,7 @@ describe("PreMarketService owner-representation notifications", () => {
         "Talk to Renter First",
       ),
     ).rejects.toThrow(
-      "Additional opportunity matching is only available for Upcoming / Upcoming (M) requests.",
+      "All Market requests only allow renter representation.",
     );
   });
 });
@@ -1290,7 +1303,7 @@ describe("PreMarketService renter market-scope switching", () => {
 
     await service.updateRequest(renterId, requestId, {
       scope: "All Market",
-      visibility: "SHARED",
+      visibility: "PRIVATE",
     });
 
     expect(updateById).toHaveBeenCalledWith(

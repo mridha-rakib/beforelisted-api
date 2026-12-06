@@ -1,5 +1,7 @@
 // file: src/seeders/agent.seeder.ts
 
+import { randomBytes } from "node:crypto";
+
 import {
   ROLES,
   SYSTEM_DEFAULT_ADMIN,
@@ -12,9 +14,12 @@ import { User } from "@/modules/user/user.model";
 import { UserRepository } from "@/modules/user/user.repository";
 import { hashPassword } from "@/utils/password.utils";
 
+/**
+ * The default agent is a system account (default referral agent). It is created
+ * with an unusable random password that is never stored in source or logged;
+ * an existing account and its password are never changed.
+ */
 export class AgentSeeder {
-  private static readonly DEFAULT_AGENT_PASSWORD = "Agent@12345";
-
   static async run(): Promise<void> {
     try {
       logger.info("Starting default agent seeder...");
@@ -31,7 +36,7 @@ export class AgentSeeder {
       }
 
       if (!seededAgentUser) {
-        const hashedPassword = await hashPassword(this.DEFAULT_AGENT_PASSWORD);
+        const hashedPassword = await hashPassword(randomBytes(32).toString("base64url"));
         const referralCode = await userRepository.generateUniqueReferralCode(
           "AGT",
         );
@@ -60,11 +65,7 @@ export class AgentSeeder {
         );
 
         logger.warn(
-          {
-            email: SYSTEM_DEFAULT_AGENT.email,
-            password: this.DEFAULT_AGENT_PASSWORD,
-          },
-          "Default agent seeded. Rotate this password in production.",
+          "Default agent created with an unusable random password; use the password-reset flow if this account must sign in.",
         );
       }
       else {
