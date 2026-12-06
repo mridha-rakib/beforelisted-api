@@ -25,9 +25,9 @@
     "backfill:grant-scope-at-match:apply": "tsx --env-file=.env scripts/backfill-grant-scope-at-match.ts --apply"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1152.0",
-    "@aws-sdk/s3-request-presigner": "^3.1152.0",
-    "axios": "^1.20.0",
+    "@aws-sdk/client-s3": "^3.1184.0",
+    "@aws-sdk/s3-request-presigner": "^3.1184.0",
+    "axios": "^1.22.0",
     "bcryptjs": "^3.0.3",
     "compression": "^1.8.2",
     "cookie-parser": "^1.4.7",
@@ -35,7 +35,7 @@
     "dayjs": "^1.11.23",
     "exceljs": "^4.4.0",
     "express": "^5.3.0",
-    "express-rate-limit": "^8.7.1",
+    "express-rate-limit": "^8.7.5",
     "firebase-admin": "^13.10.0",
     "glob": "^11.1.0",
     "helmet": "^8.3.0",
